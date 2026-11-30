@@ -2079,9 +2079,8 @@ bool mipi_calibration::getDualCamCalibrationFromEeprom_baolong(std::vector<senso
 	cv::Mat R_l2r;
 	cv::Rodrigues(rvec_l2r, R_l2r);
 
-	cv::Mat RT;
-	cv::hconcat(R_l2r, T_l2r, RT); // [R_r2l | T_r2l] → 3×4
-	cv::Mat P_r = K_r * RT;			 // K × [R|T] → 3×4
+	// P = K_r × [I | T_l2r]：左 3x3 为纯净内参，旋转只发布在 R 字段，平移编码在第四列
+	cv::Mat P_r = StereoProjection(K_r, T_l2r);
 
 	for (int i = 0; i < 9; ++i)
 		cam_info[1].r[i] = R_l2r.at<double>(i / 3, i % 3);
