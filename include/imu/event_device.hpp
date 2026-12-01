@@ -32,20 +32,33 @@ namespace imu_sensor
 // 2026-10-09/10；同协议传感器族见 event_device.cpp 的 kImuFamilies，
 // 后续扩展 icm42708 等只需在表中加一行）：
 //   /dev/input/eventX（EVIOCGNAME 匹配设备名），一帧 = 9 个连续
-//   EV_MSC/MSC_RAW 事件（按位置 index 解码）+ EV_SYN 帧边界：
+//   EV_MSC 事件（icm42688 为 MSC_RAW、icm42607 为 MSC_SCAN；按位置 index
+//   解码）+ EV_SYN 帧边界：
 //     index 0-2: accel x/y/z (int16 lsb)
 //     index 3-5: gyro x/y/z (int16 lsb)
-//     index 6/7: 恒 0（占位）
+//     index 6/7: 占位，不使用
 //     index 8:   帧计数 count（丢帧检测）
 //   采样时刻在每个事件的 ev.time（帧内同值，µs 精度，≈DATA_THS_INT 中断时刻）；
 //   物理量换算用 IIO 驱动导出的 scale 相乘（与 icm42688.cpp 的 IIO buffer
 //   通路 sample.*_x * *_scale_ 同款）：init 时从 /sys/bus/iio/devices 本族
 //   设备读 in_accel_scale（m/s²/LSB）/ in_anglvel_scale（rad/s/LSB），event
 //   帧 raw 与 IIO raw 同源（同一驱动/mount-matrix/满量程，S100 实测两条
-//   通路重力方向一致），直接相乘；读不到 scale 时用 icm42688 满量程
-//   兜底值（±16g→0.004788403 m/s²/LSB、±2000dps→0.001065264 rad/s/LSB）。
+//   通路重力方向一致），直接相乘；读不到 scale 时用本族默认满量程兜底
+//   （icm42688：±16g→0.004788403 m/s²/LSB、±2000dps→0.001065264 rad/s/LSB）。
 //   事件流由驱动 DRDY 中断直接驱动，与 IIO buffer 引擎无关（不要碰
 //   buffer sysfs：一旦使能 buffer，事件流耦合进引擎并引入其状态机怪癖）。
+// icm42607（X5，InvenSense inv-mpu-iio 驱动，IIO 设备名 icm43600；X5 实测
+// 2026-11-30）帧布局与 icm42688 位置兼容，解析逻辑共用，差异如下：
+//   - index 6/7 为 64 位中断时间戳(ns)的高/低 32 位（非恒 0），index 8 为
+//     驱动 irq_count（u32，自 probe 起每个 DRDY 中断 +1）
+//   - IIO 为单设备（accel/gyro 同在 icm43600 下，S100 的 icm42688 拆成
+//     gyro/accel/fsync 三个），且 scale 为满量程而非 SI：in_accel_scale 单位 g
+//     （2/4/8/16）、in_anglvel_scale 单位 dps（250/500/1000/2000），须按
+//     32768 LSB 满量程换算成 SI/LSB；默认 ±4g/±2000dps（实测重力 8192 LSB）
+//   - 驱动 probe 时即强制 800Hz 开流（accel+gyro），节点无需写任何 sysfs；
+//     in_power_on 是驱动的寄存器窥视调试口（写 N = 读寄存器 N），不是电源开关
+//   - in_*_raw sysfs 是未做字节序转换的缓存值（驱动缺陷，大小端颠倒），
+//     不能作为数据源，6 轴数据只走本事件通路
 // 架构（参考 hobot_imu_sensor 的 event 读取方式）：
 //   poll + 独立读取线程 + deque 队列 + 条件变量，read_data 有界阻塞出队。
 
@@ -84,11 +97,11 @@ class event_device : public imu_base {
     // read_data 只会超时返回，调用方可据此降级到 IIO 读取
     bool isStalled() const { return recover_attempts_ > kMaxRecoverAttempts; }
 
-    // ---- 传感器族（init 时由 EVIOCGNAME 匹配确定，如 "icm42688"）----
+    // ---- 传感器族（init 时由 EVIOCGNAME 匹配确定，如 "icm42688"/"icm42607"）----
     std::string imu_dev_;
 
-    // ---- 物理量换算 scale（init 时 readIioScales 从 IIO sysfs 读取，
-    //      读不到保持满量程兜底值）----
+    // ---- 物理量换算 scale（初值为 ±16g/±2000dps；init 时 readIioScales 按
+    //      本族 IIO scale / 本族默认满量程覆盖）----
     double accel_scale_ = 0.004788403;  // m/s²/LSB（±16g 兜底值）
     double gyro_scale_ = 0.001065264;   // rad/s/LSB（±2000dps 兜底值）
 

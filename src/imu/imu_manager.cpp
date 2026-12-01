@@ -42,6 +42,7 @@ namespace imu_sensor
 
 static const char *kImuFamilies[] = {
     "icm42688",
+    "icm42607",
     // "icm42708",  // 后续扩展：驱动就绪后放开即可
 };
 static const char *kEventSensorType = "event";

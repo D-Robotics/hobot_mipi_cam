@@ -51,38 +51,72 @@ namespace imu_sensor
 static const char *kInputDevDir = "/dev/input";
 
 // ========== 事件协议的传感器族配置（新增传感器只需在此加一行） ==========
-// 同款 input event 协议（EV_MSC/MSC_RAW 9 事件帧，见 hpp 头注释）的
-// InvenSense ICM 系列；imu_dev 为芯片名（用于 IIO 设备名匹配：
-// "<imu_dev>-gyro" / "<imu_dev>-accel"）。
-
-static const char *kImuFamilies[] = {
-    "icm42688",
-    // "icm42708",  // 后续扩展：驱动就绪后放开即可
+// 同款 input event 协议（9 事件帧，见 hpp 头注释）的 InvenSense ICM 系列：
+//   name       芯片名：input 事件设备名为 "<name>-sensor"（如 "icm42688-sensor"，
+//              S100 实测），用精确后缀匹配而非子串，避免设备名仅含族名片段时误命中
+//   iio_name   本族 IIO 设备名（单设备布局；split 布局为 "<iio_name>-accel" /
+//              "<iio_name>-gyro"）
+//   scale_is_fsr  IIO 驱动导出的 scale 文件语义：
+//                false = SI（IIO 标准）：in_accel_scale m/s²/LSB、
+//                        in_anglvel_scale rad/s/LSB
+//                true  = 满量程：in_accel_scale 单位 g、in_anglvel_scale 单位 dps，
+//                        须按 32768 LSB 满量程换算成 SI/LSB
+//   def_accel_fsr_g / def_gyro_fsr_dps  scale 读不到时的兜底满量程
+// 须与 imu_manager.cpp 的 kImuFamilies 保持同步。
+struct ImuFamilySpec {
+  const char *name;
+  const char *iio_name;
+  bool scale_is_fsr;
+  int def_accel_fsr_g;
+  int def_gyro_fsr_dps;
 };
 
-// 按设备名族匹配（kImuFamilies），返回命中的 imu_dev 名。
-// input 事件设备名为 "<imu_dev>-sensor"（如 "icm42688-sensor"，S100 实测），
-// 用精确后缀匹配而非子串，避免设备名仅含族名片段时误命中。
+static const ImuFamilySpec kImuFamilies[] = {
+    // S100：IIO 拆成 icm42688-{accel,gyro}，scale 为 SI，默认 ±16g/±2000dps
+    {"icm42688", "icm42688", false, 16, 2000},
+    // X5：InvenSense inv-mpu-iio 驱动，单 IIO 设备 icm43600（accel/gyro 同设备），
+    // scale 为满量程，默认 ±4g/±2000dps（X5 实测 2026-11-30）
+    {"icm42607", "icm43600", true, 4, 2000},
+    // {"icm42708", ...},  // 后续扩展：驱动就绪后放开即可
+};
+
+// 按设备名族匹配（kImuFamilies），返回命中的芯片名。
 static std::string matchImuFamily(const std::string &name) {
-  for (const char *f : kImuFamilies) {
-    if (name == std::string(f) + "-sensor") {
-      return f;
+  for (const auto &f : kImuFamilies) {
+    if (name == std::string(f.name) + "-sensor") {
+      return f.name;
     }
   }
   return "";
 }
 
+// 按芯片名查族配置（imu_dev_ 由 matchImuFamily 命中后写入，正常必在表内）。
+static const ImuFamilySpec *findImuFamily(const std::string &imu_dev) {
+  for (const auto &f : kImuFamilies) {
+    if (imu_dev == f.name) {
+      return &f;
+    }
+  }
+  return nullptr;
+}
+
 // ========== 物理量换算（IIO scale，与 icm42688.cpp 统一口径） ==========
 // event 帧 raw 与 IIO sysfs raw 同源（同一驱动、同一 mount-matrix、同一
 // 满量程配置，S100 实测两条通路重力方向一致），换算直接用 IIO 驱动导出的
-// scale 相乘（与 IIO buffer 通路 sample.*_x * *_scale_ 同款）：
-//   in_accel_scale   m/s²/LSB
-//   in_anglvel_scale rad/s/LSB（单位已含在 scale 里，无需再乘 π/180）
-// scale 在 init 时从 /sys/bus/iio/devices 本族设备读取（readIioScales）；
-// 读不到用 icm42688 满量程兜底值（与 IIO scale 数值一致）。
+// scale 相乘（与 IIO buffer 通路 sample.*_x * *_scale_ 同款），结果统一为：
+//   accel  m/s²/LSB
+//   gyro   rad/s/LSB（单位已含在 scale 里，无需再乘 π/180）
+// scale 在 init 时从 /sys/bus/iio/devices 本族设备读取（readIioScales）。
+// 各族驱动的 scale 文件语义不同（见 kImuFamilies.scale_is_fsr）：SI 语义直接用；
+// 满量程语义（icm42607：in_accel_scale 单位 g、in_anglvel_scale 单位 dps）
+// 按 16 位输出 32768 LSB 满量程换算。读不到 scale 用本族默认满量程兜底。
 
-static constexpr double kDefaultAccelScale = 0.004788403;  // m/s²/LSB（±16g）
-static constexpr double kDefaultGyroScale = 0.001065264;   // rad/s/LSB（±2000dps）
+// 16 位输出满量程（±FSR）对应的 LSB 数
+static constexpr double kFullScaleLsb = 32768.0;
+// 每 1 g 满量程的加速度 scale（m/s²/LSB）
+static constexpr double kAccelSensPerG = 9.80665 / kFullScaleLsb;
+// 每 1 dps 满量程的角速度 scale（rad/s/LSB）
+static constexpr double kGyroSensPerDps = (3.14159265358979323846 / 180.0) / kFullScaleLsb;
 
 static bool readDoubleFromFile(const std::string &path, double &out) {
   FILE *fp = fopen(path.c_str(), "r");
@@ -99,11 +133,20 @@ static bool readDoubleFromFile(const std::string &path, double &out) {
 }
 
 // 从 /sys/bus/iio/devices 扫描本传感器族的 IIO 设备读 scale：
-//   "<imu_dev>-accel" / "<imu_dev>"（单设备布局）→ in_accel_scale
-//   "<imu_dev>-gyro"  / "<imu_dev>"（单设备布局）→ in_anglvel_scale
+//   "<iio_name>-accel" / "<iio_name>"（单设备布局）→ in_accel_scale
+//   "<iio_name>-gyro"  / "<iio_name>"（单设备布局）→ in_anglvel_scale
 // 成功读取则覆盖兜底值；一条都读不到只告警不失败（换算仍可用兜底值）。
 int event_device::readIioScales() {
   const char *kIioDir = "/sys/bus/iio/devices";
+  // 本族 IIO 设备名与 scale 语义（未知族不会出现，兜底按 icm42688 口径）
+  const ImuFamilySpec *spec = findImuFamily(imu_dev_);
+  const std::string iio_dev = spec ? spec->iio_name : imu_dev_;
+  const bool scale_is_fsr = spec && spec->scale_is_fsr;
+  const double def_accel_fsr_g = spec ? spec->def_accel_fsr_g : 16.0;
+  const double def_gyro_fsr_dps = spec ? spec->def_gyro_fsr_dps : 2000.0;
+  // 兜底值：本族默认满量程换算成 SI/LSB（下方从 IIO 读到则覆盖）
+  accel_scale_ = def_accel_fsr_g * kAccelSensPerG;
+  gyro_scale_ = def_gyro_fsr_dps * kGyroSensPerDps;
   DIR *dp = opendir(kIioDir);
   if (!dp) {
     RCLCPP_WARN(rclcpp::get_logger("event_device"),
@@ -129,25 +172,26 @@ int event_device::readIioScales() {
     }
     fclose(fp);
     const std::string dev_name(name);
-    if (dev_name.rfind(imu_dev_, 0) != 0) {
+    if (dev_name.rfind(iio_dev, 0) != 0) {
       continue;    // 非本族 IIO 设备
     }
+    double val = 0.0;    // IIO 驱动的 scale 原值（语义见 scale_is_fsr）
     if (!got_accel &&
-        (dev_name == imu_dev_ || dev_name == imu_dev_ + "-accel")) {
-      got_accel = readDoubleFromFile(base + "/in_accel_scale", accel_scale_);
+        (dev_name == iio_dev || dev_name == iio_dev + "-accel")) {
+      got_accel = readDoubleFromFile(base + "/in_accel_scale", val);
+      if (got_accel) {
+        accel_scale_ = scale_is_fsr ? val * kAccelSensPerG : val;
+      }
     }
     if (!got_gyro &&
-        (dev_name == imu_dev_ || dev_name == imu_dev_ + "-gyro")) {
-      got_gyro = readDoubleFromFile(base + "/in_anglvel_scale", gyro_scale_);
+        (dev_name == iio_dev || dev_name == iio_dev + "-gyro")) {
+      got_gyro = readDoubleFromFile(base + "/in_anglvel_scale", val);
+      if (got_gyro) {
+        gyro_scale_ = scale_is_fsr ? val * kGyroSensPerDps : val;
+      }
     }
   }
   closedir(dp);
-  if (!got_accel) {
-    accel_scale_ = kDefaultAccelScale;
-  }
-  if (!got_gyro) {
-    gyro_scale_ = kDefaultGyroScale;
-  }
   RCLCPP_INFO(rclcpp::get_logger("event_device"),
               "scales: accel=%.9f m/s²/LSB, gyro=%.9f rad/s/LSB "
               "(iio: accel=%s, gyro=%s)",
@@ -433,7 +477,8 @@ void event_device::pollThread() {
         continue;
       }
       if (event.type != EV_MSC) {
-        continue;    // 只处理 EV_MSC/MSC_RAW
+        continue;    // 只处理 EV_MSC（icm42688 为 MSC_RAW、icm42607 为 MSC_SCAN；
+                     // 帧内只有这一种事件，故不校验 code）
       }
       // 采样时刻在 ev.time（帧内同值，µs 精度，≈DATA_THS_INT 中断时刻）
       frame_time_us = static_cast<uint64_t>(event.input_event_sec) * 1000000ull +
@@ -450,7 +495,7 @@ void event_device::pollThread() {
           break;
         case 6:
         case 7:
-          break;    // 占位（恒 0）
+          break;    // 占位（icm42688 恒 0；icm42607 为 64 位中断时间戳高/低 32 位，不使用）
         case 8:
           count = static_cast<int>(event.value);
           break;
