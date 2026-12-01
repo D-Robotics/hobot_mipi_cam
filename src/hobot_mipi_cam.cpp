@@ -584,25 +584,19 @@ void MipiCamIml::scaleSubStreamCamInfo(
   cam_info.width = target_w;
   cam_info.height = target_h;
 
-  // K: 第0行 × sx，第1行 × sy，第2行不变
-  cam_info.k[0] *= sx; // fx
-  //cam_info.k[1] *= sx; // 0
-  cam_info.k[2] *= sx; // cx
-  //cam_info.k[3] *= sy; // 0
-  cam_info.k[4] *= sy; // fy
-  cam_info.k[5] *= sy; // cy
-  // k[6]=0, k[7]=0, k[8]=1 不变
-
-  // P: 第0行 × sx，第1行 × sy，第2行不变
-  cam_info.p[0] *= sx;
-  //cam_info.p[1] *= sx;
-  cam_info.p[2] *= sx;
-  cam_info.p[3] *= sx;
-  //cam_info.p[4] *= sy;
-  cam_info.p[5] *= sy;
-  cam_info.p[6] *= sy;
-  cam_info.p[7] *= sy;
-  // p[8]=0, p[9]=0, p[10]=1, p[11]=0 不变
+  // K and P are scaled by whole rows: row 0 (x) by sx, row 1 (y) by sy, row 2
+  // unchanged. The skew entries k[1]/k[3] are zero, but P = K*[R|T] carries
+  // the rotation R, so p[1]/p[4] are not zero and must scale like their rows
+  // (left unscaled they kept the full-resolution value, 1/sx and 1/sy too big).
+  for (int c = 0; c < 3; ++c) {
+    cam_info.k[c] *= sx;
+    cam_info.k[3 + c] *= sy;
+  }
+  for (int c = 0; c < 4; ++c) {
+    cam_info.p[c] *= sx;
+    cam_info.p[4 + c] *= sy;
+  }
+  // k[6..8] = 0 0 1 and p[8..11] = r31 r32 1 0 are scale-invariant rows.
 
   // R, D, distortion_model: 不变
 }
