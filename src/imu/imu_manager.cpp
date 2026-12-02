@@ -170,6 +170,7 @@ int ImuManager::tryInitEvent() {
     }
     auto ev = std::make_shared<event_device>();
     ev->set_path(it->second);
+    ev->set_sample_rate(sample_rate_hz_);    // 须在 init 前配置
     if (ev->init() == 0) {
         imu_handle = ev;
         event_handle_ = ev;
@@ -298,7 +299,9 @@ void ImuManager::release_sensor() {
 std::shared_ptr<imu_base> ImuManager::createImuDevice(const std::string &dev_name) {
     std::shared_ptr<imu_base> dev_ptr;
     if (dev_name == kEventSensorType) {
-        dev_ptr = std::make_shared<event_device>();
+        auto ev = std::make_shared<event_device>();
+        ev->set_sample_rate(sample_rate_hz_);    // 须在 init 前配置
+        dev_ptr = ev;
     } else if (dev_name == "icm42688") {
         dev_ptr = std::make_shared<icm42688>();
     }

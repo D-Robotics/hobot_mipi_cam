@@ -128,6 +128,14 @@ MipiCamNode::MipiCamNode(const rclcpp::NodeOptions& node_options)
   this->get_parameter<int>("link_port", nodePare_->link_port_);
   this->get_parameter<std::string>("gsml_cfg_file", nodePare_->gsml_cfg_file_);
   this->get_parameter<std::string>("imu_type", imu_type_);
+  // IMU 采样率（Hz）：event 通路 init 时写入 IMU 驱动的速率属性，0 = 沿用驱动默认
+  imu_sample_rate_ = this->declare_parameter<int>("imu_sample_rate", imu_sample_rate_);
+  if (imu_sample_rate_ < 0) {
+    RCLCPP_WARN(this->get_logger(),
+                "invalid imu_sample_rate %d, keep the driver default",
+                imu_sample_rate_);
+    imu_sample_rate_ = 0;
+  }
   this->get_parameter<double>("cal_alpha", nodePare_->cal_alpha_);
   this->get_parameter<int>("stream_mode", nodePare_->stream_mode_);
   this->get_parameter<bool>("sub_stream_enable", nodePare_->sub_stream_enable_);
@@ -312,6 +320,7 @@ MipiCamNode::~MipiCamNode() {
 
 void MipiCamNode::init() {
   if (m_bIsInit) return;
+  imu_tf_static_time_ = std::chrono::system_clock::now();
   mipiCam_ptr_ = MipiCam::create_mipicam();
   if (!mipiCam_ptr_ || mipiCam_ptr_->init(nodePare_)) {
     RCLCPP_ERROR_ONCE(rclcpp::get_logger("mipi_node"),
@@ -539,6 +548,7 @@ void MipiCamNode::init() {
   m_bIsInit = 1;
 
   imu_manager_ = std::make_shared<imu_sensor::ImuManager>();
+  imu_manager_->set_sample_rate(imu_sample_rate_);    // 须在 init_sensor 前配置
   if (0 == imu_manager_->init_sensor(imu_type_)) {
     pub_imu_ = this->create_publisher<sensor_msgs::msg::Imu>("/imu_data", 10);
 
@@ -944,6 +954,15 @@ void MipiCamNode::read_imu_data() {
 
     fill_camera_flu_imu_transform(rt, tf_msg.transform);
     publish_extrinsic = true;
+    struct timespec ts;
+	  clock_gettime(CLOCK_REALTIME, &ts);
+    tf_msg.header.stamp.set__sec(ts.tv_sec);
+    tf_msg.header.stamp.set__nanosec(ts.tv_nsec);
+    if (static_tf_broadcaster_)
+    {
+      static_tf_broadcaster_->sendTransform(tf_msg);
+    }
+
     //saveImuCalibration(imu_calib_file_path_);
   }
   sensor_msgs::msg::Imu imu_msg;
@@ -991,16 +1010,23 @@ void MipiCamNode::read_imu_data() {
       // ---- 发布外参（与 IMU 同频，时间戳同步） ----
       if (publish_extrinsic)
       {
-        tf_msg.header.stamp.set__sec(sec);
-        tf_msg.header.stamp.set__nanosec(nanosec);
-
-        if (static_tf_broadcaster_)
-        {
-          static_tf_broadcaster_->sendTransform(tf_msg);
-        }
-        if (pub_imu_extrinsic_)
-        {
-          pub_imu_extrinsic_->publish(tf_msg);
+        static bool imu_tf_first = true;
+        auto now_time = std::chrono::system_clock::now();
+        auto interval = std::chrono::duration_cast<std::chrono::milliseconds>(now_time - imu_tf_static_time_).count();
+        if ((imu_tf_first) || (interval >= 1000)) {
+          imu_tf_first = false;
+          imu_tf_static_time_ = now_time;
+          tf_msg.header.stamp.set__sec(sec);
+          tf_msg.header.stamp.set__nanosec(nanosec);
+  
+          // if (static_tf_broadcaster_)
+          // {
+          //   static_tf_broadcaster_->sendTransform(tf_msg);
+          // }
+          if (pub_imu_extrinsic_ && (pub_imu_extrinsic_->get_subscription_count() > 0))
+          {
+            pub_imu_extrinsic_->publish(tf_msg);
+          }
         }
       }
     } else {
