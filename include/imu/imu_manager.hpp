@@ -39,6 +39,11 @@ class ImuManager {
   int read_sensor_data(ImuData_T* data);
   void release_sensor();
 
+  /// 配置 IMU 采样率（Hz），须在 init_sensor() 前调用；0 = 沿用驱动默认。
+  /// 只对 event 通路生效（转给 event_device::set_sample_rate）；IIO 兜底通路
+  /// 沿用 icm42688.cpp 自身的 ODR 设置。
+  void set_sample_rate(int hz) { sample_rate_hz_ = hz; }
+
   std::shared_ptr<imu_base> createImuDevice(const std::string &dev_name);
 
   bool loadCalibrationFromEeprom();
@@ -61,6 +66,9 @@ private:
   // event 路径的实例（降级判断用；非 event 路径为空）
   std::shared_ptr<event_device> event_handle_;
   bool degraded_to_iio_ = false;
+
+  // event 通路的目标采样率（Hz），init_sensor 时转给 event_device
+  int sample_rate_hz_ = event_device::kDefaultSampleRateHz;
 
   Imu_params imu_calib_params_;
   bool has_valid_calibration_ = false;

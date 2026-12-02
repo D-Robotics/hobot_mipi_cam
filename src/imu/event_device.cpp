@@ -62,6 +62,11 @@ static const char *kInputDevDir = "/dev/input";
 //                true  = 满量程：in_accel_scale 单位 g、in_anglvel_scale 单位 dps，
 //                        须按 32768 LSB 满量程换算成 SI/LSB
 //   def_accel_fsr_g / def_gyro_fsr_dps  scale 读不到时的兜底满量程
+//   rate_attr 本族 IIO 速率属性的通道后缀：accel 写 in_accel_<rate_attr>，
+//              gyro 写 in_anglvel_<rate_attr>（X5 驱动为 "rate"；标准 IIO
+//              驱动通常是 "sampling_frequency"）。nullptr = 本族不配置采样率，
+//              沿用驱动默认（set_sample_rate 对它无效）。目标值不写在这里，
+//              由 set_sample_rate 配置（默认 kDefaultSampleRateHz）
 // 须与 imu_manager.cpp 的 kImuFamilies 保持同步。
 struct ImuFamilySpec {
   const char *name;
@@ -69,14 +74,17 @@ struct ImuFamilySpec {
   bool scale_is_fsr;
   int def_accel_fsr_g;
   int def_gyro_fsr_dps;
+  const char *rate_attr;
 };
 
 static const ImuFamilySpec kImuFamilies[] = {
-    // S100：IIO 拆成 icm42688-{accel,gyro}，scale 为 SI，默认 ±16g/±2000dps
-    {"icm42688", "icm42688", false, 16, 2000},
+    // S100：IIO 拆成 icm42688-{accel,gyro}，scale 为 SI，默认 ±16g/±2000dps；
+    // 不配置采样率
+    {"icm42688", "icm42688", false, 16, 2000, nullptr},
     // X5：InvenSense inv-mpu-iio 驱动，单 IIO 设备 icm43600（accel/gyro 同设备），
-    // scale 为满量程，默认 ±4g/±2000dps（X5 实测 2026-11-30）
-    {"icm42607", "icm43600", true, 4, 2000},
+    // scale 为满量程，默认 ±4g/±2000dps（X5 实测 2026-11-30）；驱动 probe 强制
+    // 800Hz 开流，速率属性是 in_accel_rate / in_anglvel_rate
+    {"icm42607", "icm43600", true, 4, 2000, "rate"},
     // {"icm42708", ...},  // 后续扩展：驱动就绪后放开即可
 };
 
@@ -198,6 +206,85 @@ int event_device::readIioScales() {
               accel_scale_, gyro_scale_,
               got_accel ? "read" : "default", got_gyro ? "read" : "default");
   return 0;
+}
+
+// ========== 采样率（ODR）的 sysfs 读写 ==========
+// 事件帧率由 IIO 驱动的速率属性决定（属性名见 kImuFamilies.rate_attr；X5 为
+// in_accel_rate / in_anglvel_rate，单位 Hz，驱动打印形如 "800.000"）。驱动的
+// store 在 write() 内同步完成"停流 → 重配 → 开流"（约 10ms/次），目标值等于
+// 当前值时直接返回不重配；但 store 不把重配错误返回用户态，所以写后必须回读确认。
+// X5 实测 2026-12-01：800 → 200 后帧周期 1255us → 5008us，事件流在切换处最多
+// 断一个周期，首帧数据有效，dmesg 无报错。
+// 注意：这是板级全局设置（同板其它 IMU 消费者一并受影响），deinit 时恢复原值。
+
+// 读 IIO 速率属性 → 毫赫兹（用整数比较和恢复，12.5Hz 这类小数速率不丢精度）
+static bool readRateMilliHz(const std::string &path, int &out_mhz) {
+  double val = 0.0;
+  if (!readDoubleFromFile(path, val)) {
+    return false;
+  }
+  out_mhz = static_cast<int>(val * 1000.0 + 0.5);
+  return true;
+}
+
+// 写 IIO 速率属性（毫赫兹）。整数值写成 "200"，带小数的写成 "12.500"，
+// 两种写法驱动的 iio_str_to_fixpoint 都接受。
+static bool writeRateMilliHz(const std::string &path, int mhz) {
+  FILE *fp = fopen(path.c_str(), "w");
+  if (!fp) {
+    return false;
+  }
+  bool ok = (mhz % 1000 == 0)
+                ? fprintf(fp, "%d", mhz / 1000) > 0
+                : fprintf(fp, "%d.%03d", mhz / 1000, mhz % 1000) > 0;
+  if (fflush(fp) != 0) {    // 驱动的重配发生在 write()，这里才能拿到它的返回值
+    ok = false;
+  }
+  if (fclose(fp) != 0) {
+    ok = false;
+  }
+  return ok;
+}
+
+// 扫 /sys/bus/iio/devices 找本族 IIO 设备目录（匹配规则同 readIioScales）：
+//   "<iio_name>"（单设备布局）→ accel / gyro 同一个目录
+//   "<iio_name>-accel" / "<iio_name>-gyro"（split 布局）→ 各自目录
+// 没找到的保持为空串。
+static void findIioDeviceDirs(const std::string &iio_dev, std::string &accel_dir,
+                              std::string &gyro_dir) {
+  accel_dir.clear();
+  gyro_dir.clear();
+  DIR *dp = opendir("/sys/bus/iio/devices");
+  if (!dp) {
+    return;
+  }
+  struct dirent *ent;
+  while ((ent = readdir(dp)) != nullptr) {
+    if (strstr(ent->d_name, "iio:device") == nullptr) {
+      continue;
+    }
+    const std::string base = std::string("/sys/bus/iio/devices") + "/" + ent->d_name;
+    char name[64] = {0};
+    FILE *fp = fopen((base + "/name").c_str(), "r");
+    if (!fp) {
+      continue;
+    }
+    if (fgets(name, sizeof(name), fp)) {
+      name[strcspn(name, "\n")] = '\0';
+    }
+    fclose(fp);
+    const std::string dev_name(name);
+    if (dev_name.rfind(iio_dev, 0) != 0) {
+      continue;    // 非本族 IIO 设备
+    }
+    if (dev_name == iio_dev || dev_name == iio_dev + "-accel") {
+      accel_dir = base;
+    }
+    if (dev_name == iio_dev || dev_name == iio_dev + "-gyro") {
+      gyro_dir = base;
+    }
+  }
+  closedir(dp);
 }
 
 // Stevens 式 EINTR-safe 完整读
@@ -346,6 +433,159 @@ static int setup_signalfd(void) {
   return signalfd(-1, &mask, SFD_NONBLOCK | SFD_CLOEXEC);
 }
 
+// ========== 采样率（ODR）配置：init 改写、deinit 恢复 ==========
+
+// 按 sample_rate_hz_ 改写本族 IIO 设备的速率属性（做法参考 icm42688.cpp 的
+// configure_device：写 sysfs 采样频率）。区别在于失败不阻塞 init：相机节点
+// 不该因为 IMU 速率没设上而退出，沿用驱动当前速率继续出数据。
+// 返回 0 = 速率已按目标值生效，或被驱动取整到它支持的档位（后者有 WARN）；
+// -1 = 未配置（不支持的族 / 目标值不为正 / 读写失败，最后一种已恢复原值）。
+int event_device::configure_sample_rate() {
+  if (sample_rate_hz_ <= 0) {
+    return -1;    // 0 = 不配置，沿用驱动默认
+  }
+  const ImuFamilySpec *spec = findImuFamily(imu_dev_);
+  if (!spec || spec->rate_attr == nullptr) {
+    RCLCPP_INFO(rclcpp::get_logger("event_device"),
+                "sample rate of %s is left at the driver default "
+                "(no rate attribute in kImuFamilies)",
+                imu_dev_.c_str());
+    return -1;
+  }
+  std::string accel_dir, gyro_dir;
+  findIioDeviceDirs(spec->iio_name, accel_dir, gyro_dir);
+  if (accel_dir.empty() || gyro_dir.empty()) {
+    RCLCPP_WARN(rclcpp::get_logger("event_device"),
+                "no iio device '%s' for %s, sample rate left unchanged",
+                spec->iio_name, imu_dev_.c_str());
+    return -1;
+  }
+  const std::string accel_path =
+      accel_dir + std::string("/in_accel_") + spec->rate_attr;
+  const std::string gyro_path =
+      gyro_dir + std::string("/in_anglvel_") + spec->rate_attr;
+  const int target_mhz = sample_rate_hz_ * 1000;
+  if (!readRateMilliHz(accel_path, orig_accel_rate_mhz_) ||
+      !readRateMilliHz(gyro_path, orig_gyro_rate_mhz_)) {
+    RCLCPP_WARN(rclcpp::get_logger("event_device"),
+                "cannot read %s / %s, sample rate left unchanged",
+                accel_path.c_str(), gyro_path.c_str());
+    return -1;
+  }
+  if (orig_accel_rate_mhz_ == target_mhz && orig_gyro_rate_mhz_ == target_mhz) {
+    RCLCPP_INFO(rclcpp::get_logger("event_device"), "sample rate already %d Hz",
+                sample_rate_hz_);
+    return 0;
+  }
+  // gyro、accel 各写一次（各触发一次约 10ms 的重配），两次写连做，把两者速率
+  // 不一致的窗口压到最短
+  bool ok = true;
+  bool wrote = false;
+  if (orig_gyro_rate_mhz_ != target_mhz) {
+    ok = writeRateMilliHz(gyro_path, target_mhz);
+    wrote = wrote || ok;
+  }
+  if (ok && orig_accel_rate_mhz_ != target_mhz) {
+    ok = writeRateMilliHz(accel_path, target_mhz);
+    wrote = wrote || ok;
+  }
+  // 写后回读，以回读值为准：驱动对不支持的档位会自己取整（X5 的 inv-mpu-iio
+  // 向上取整到 800/400/200/100/50/25/12/6/3 Hz 之一，见其 inv_rate_convert；
+  // 例如 300 → 400，500 → 800），这里不改回原值，只把"请求值 ≠ 实际值"告警出来
+  int accel_mhz = 0;
+  int gyro_mhz = 0;
+  const bool read_ok = readRateMilliHz(accel_path, accel_mhz) &&
+                       readRateMilliHz(gyro_path, gyro_mhz);
+  // 写过就在 deinit 恢复；回读成功且其实没变（取整后等于原值）则不用恢复
+  sample_rate_changed_ =
+      wrote && (!read_ok || accel_mhz != orig_accel_rate_mhz_ ||
+                gyro_mhz != orig_gyro_rate_mhz_);
+  if (!read_ok) {
+    RCLCPP_WARN(rclcpp::get_logger("event_device"),
+                "Cannot read back the sample rate after setting %d Hz, "
+                "restore the previous rate",
+                sample_rate_hz_);
+    restore_sample_rate();
+    return -1;
+  }
+  if (!ok) {
+    RCLCPP_WARN(rclcpp::get_logger("event_device"),
+                "Cannot write sample rate %d Hz (now accel %d.%03d / gyro "
+                "%d.%03d Hz), restore the previous rate",
+                sample_rate_hz_, accel_mhz / 1000, accel_mhz % 1000,
+                gyro_mhz / 1000, gyro_mhz % 1000);
+    restore_sample_rate();
+    return -1;
+  }
+  if (accel_mhz == orig_accel_rate_mhz_ && gyro_mhz == orig_gyro_rate_mhz_) {
+    RCLCPP_WARN(rclcpp::get_logger("event_device"),
+                "sample rate request %d Hz resolves to the current rate "
+                "(accel %d.%03d / gyro %d.%03d Hz), nothing changed",
+                sample_rate_hz_, accel_mhz / 1000, accel_mhz % 1000,
+                gyro_mhz / 1000, gyro_mhz % 1000);
+    return 0;
+  }
+  if (accel_mhz == target_mhz && gyro_mhz == target_mhz) {
+    RCLCPP_INFO(rclcpp::get_logger("event_device"),
+                "Set sample rate = %d Hz (was accel %d.%03d / gyro %d.%03d Hz)",
+                sample_rate_hz_, orig_accel_rate_mhz_ / 1000,
+                orig_accel_rate_mhz_ % 1000, orig_gyro_rate_mhz_ / 1000,
+                orig_gyro_rate_mhz_ % 1000);
+    return 0;
+  }
+  RCLCPP_WARN(rclcpp::get_logger("event_device"),
+              "sample rate request %d Hz applied as accel %d.%03d / gyro "
+              "%d.%03d Hz (the driver rounded it to a supported rate)",
+              sample_rate_hz_, accel_mhz / 1000, accel_mhz % 1000,
+              gyro_mhz / 1000, gyro_mhz % 1000);
+  return 0;
+}
+
+// 恢复 configure_sample_rate 改写前的速率（只写回与原值不同的那一路）。
+void event_device::restore_sample_rate() {
+  if (!sample_rate_changed_) {
+    return;
+  }
+  sample_rate_changed_ = false;
+  const ImuFamilySpec *spec = findImuFamily(imu_dev_);
+  if (!spec || spec->rate_attr == nullptr) {
+    return;
+  }
+  std::string accel_dir, gyro_dir;
+  findIioDeviceDirs(spec->iio_name, accel_dir, gyro_dir);
+  const std::string accel_path =
+      accel_dir + std::string("/in_accel_") + spec->rate_attr;
+  const std::string gyro_path =
+      gyro_dir + std::string("/in_anglvel_") + spec->rate_attr;
+  int mhz = 0;
+  bool ok = true;
+  if (readRateMilliHz(gyro_path, mhz) && mhz != orig_gyro_rate_mhz_) {
+    ok = writeRateMilliHz(gyro_path, orig_gyro_rate_mhz_);
+  }
+  if (ok && readRateMilliHz(accel_path, mhz) && mhz != orig_accel_rate_mhz_) {
+    ok = writeRateMilliHz(accel_path, orig_accel_rate_mhz_);
+  }
+  int accel_mhz = 0;
+  int gyro_mhz = 0;
+  const bool read_ok = readRateMilliHz(accel_path, accel_mhz) &&
+                       readRateMilliHz(gyro_path, gyro_mhz);
+  if (ok && read_ok && accel_mhz == orig_accel_rate_mhz_ &&
+      gyro_mhz == orig_gyro_rate_mhz_) {
+    RCLCPP_INFO(rclcpp::get_logger("event_device"),
+                "sample rate restored to accel %d.%03d / gyro %d.%03d Hz",
+                accel_mhz / 1000, accel_mhz % 1000, gyro_mhz / 1000,
+                gyro_mhz % 1000);
+  } else {
+    RCLCPP_WARN(rclcpp::get_logger("event_device"),
+                "sample rate restore may have failed (now accel %d.%03d / gyro "
+                "%d.%03d Hz, expected %d.%03d / %d.%03d Hz)",
+                accel_mhz / 1000, accel_mhz % 1000, gyro_mhz / 1000,
+                gyro_mhz % 1000, orig_accel_rate_mhz_ / 1000,
+                orig_accel_rate_mhz_ % 1000, orig_gyro_rate_mhz_ / 1000,
+                orig_gyro_rate_mhz_ % 1000);
+  }
+}
+
 int event_device::init() {
   if (initialized_) {
     return 0;
@@ -354,10 +594,15 @@ int event_device::init() {
     return -1;
   }
   readIioScales();    // IIO scale 获取（失败不阻塞 init，用兜底值换算）
+  // 采样率：按 set_sample_rate 的目标值改写（失败不阻塞 init，沿用驱动当前
+  // 速率）。放在 open 事件设备之前：重配期间事件流会短暂中断，开流后再 open，
+  // 保证读到的第一帧起就是目标速率
+  configure_sample_rate();
   event_fd_ = open(dev_path_.c_str(), O_RDONLY);
   if (event_fd_ < 0) {
     RCLCPP_ERROR(rclcpp::get_logger("event_device"), "open %s: %s",
                  dev_path_.c_str(), strerror(errno));
+    restore_sample_rate();
     return -1;
   }
   // 退出信号 eventfd（pollThread 的 epoll 监听；deinit 写入触发退出）
@@ -368,6 +613,7 @@ int event_device::init() {
                  strerror(errno));
     close(event_fd_);
     event_fd_ = -1;
+    restore_sample_rate();
     return -1;
   }
   is_running_ = true;
@@ -685,6 +931,8 @@ int event_device::deinit() {
     close(exit_fd_);
     exit_fd_ = -1;
   }
+  // 采样率是板级全局设置，退出时恢复 init 改写前的值
+  restore_sample_rate();
   initialized_ = false;
   if (dropped_frames_ > 0 || parse_errors_ > 0) {
     RCLCPP_INFO(rclcpp::get_logger("event_device"),

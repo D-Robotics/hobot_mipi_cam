@@ -55,8 +55,11 @@ namespace imu_sensor
 //     gyro/accel/fsync 三个），且 scale 为满量程而非 SI：in_accel_scale 单位 g
 //     （2/4/8/16）、in_anglvel_scale 单位 dps（250/500/1000/2000），须按
 //     32768 LSB 满量程换算成 SI/LSB；默认 ±4g/±2000dps（实测重力 8192 LSB）
-//   - 驱动 probe 时即强制 800Hz 开流（accel+gyro），节点无需写任何 sysfs；
-//     in_power_on 是驱动的寄存器窥视调试口（写 N = 读寄存器 N），不是电源开关
+//   - 驱动 probe 时即强制 800Hz 开流（accel+gyro）；节点 init 时按
+//     set_sample_rate 的目标值（默认 200Hz）改写 in_accel_rate / in_anglvel_rate，
+//     deinit 恢复原值（event_device.cpp configure_sample_rate）。除此之外不写
+//     任何 sysfs；in_power_on 是驱动的寄存器窥视调试口（写 N = 读寄存器 N），
+//     不是电源开关
 //   - in_*_raw sysfs 是未做字节序转换的缓存值（驱动缺陷，大小端颠倒），
 //     不能作为数据源，6 轴数据只走本事件通路
 // 架构（参考 hobot_imu_sensor 的 event 读取方式）：
@@ -72,6 +75,14 @@ class event_device : public imu_base {
     int deinit() override;
     int set_path(std::vector<DeviceInfo_T> &dev_info) override;
 
+    // ---- 采样率（ODR，即事件帧率，Hz）----
+    // 默认 kDefaultSampleRateHz。init() 时写入本族 IIO 设备的速率属性
+    // （kImuFamilies.rate_attr），deinit() 恢复原值；须在 init() 前调用。
+    // 0 = 不配置，沿用驱动默认。只对族配置表里声明了 rate_attr 的传感器族
+    // 生效（目前 X5 icm42607）。
+    static constexpr int kDefaultSampleRateHz = 200;
+    void set_sample_rate(int hz) { sample_rate_hz_ = hz; }
+
   private:
     struct EventFrame {          // 队列元素（比 ImuData_T 轻，出队时再换算物理量）
         int16_t raw[6];          // accel xyz + gyro xyz
@@ -81,6 +92,8 @@ class event_device : public imu_base {
     void pollThread();
     int detectEventDevice(std::string &dev_path);   // 扫 /dev/input/eventX + EVIOCGNAME
     int readIioScales();   // 扫 /sys/bus/iio/devices 本族设备读 scale
+    int configure_sample_rate();   // init：按 sample_rate_hz_ 改写本族 IIO 速率属性
+    void restore_sample_rate();    // deinit：恢复 configure_sample_rate 改写前的速率
     void pushFrame(const EventFrame &frame);
     // poll 连续超时超过阈值 → 疑似驱动 event 通道卡死，尝试自愈：
     //   重开 event fd（处理 evdev client 侧异常）；重试多次仍无数据则报
@@ -104,6 +117,12 @@ class event_device : public imu_base {
     //      本族 IIO scale / 本族默认满量程覆盖）----
     double accel_scale_ = 0.004788403;  // m/s²/LSB（±16g 兜底值）
     double gyro_scale_ = 0.001065264;   // rad/s/LSB（±2000dps 兜底值）
+
+    // ---- 采样率（ODR）：目标值由 set_sample_rate 配置，原值用于 deinit 恢复 ----
+    int sample_rate_hz_ = kDefaultSampleRateHz;
+    int orig_accel_rate_mhz_ = 0;       // configure 前的 accel 速率（毫赫兹）
+    int orig_gyro_rate_mhz_ = 0;        // configure 前的 gyro 速率（毫赫兹）
+    bool sample_rate_changed_ = false;  // configure 写入过 → deinit 恢复
 
     // ---- 运行时 ----
     std::vector<DeviceInfo_T> dev_info_;

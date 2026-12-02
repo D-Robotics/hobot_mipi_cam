@@ -137,6 +137,8 @@ class MipiCamNode : public rclcpp::Node {
 
   std::atomic_bool is_imu_running_ = false;
   std::string imu_type_;
+  // IMU 采样率（Hz），参数 imu_sample_rate；0 = 沿用驱动默认（X5 为 800Hz）
+  int imu_sample_rate_ = imu_sensor::event_device::kDefaultSampleRateHz;
   rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr pub_imu_;
   std::shared_ptr<imu_sensor::ImuManager> imu_manager_;
   std::vector<std::shared_ptr<std::thread>> imu_timer_;
@@ -154,6 +156,7 @@ class MipiCamNode : public rclcpp::Node {
   std::string last_fault_status_;
   // 状态发布并发保护（多个发布线程 + IMU 线程都会触发变化检测）
   std::mutex fault_status_mtx_;
+  std::chrono::system_clock::time_point imu_tf_static_time_;
 };
 }  // namespace mipi_cam
 #endif  // HOBOT_MIPI_NODE_HPP_
