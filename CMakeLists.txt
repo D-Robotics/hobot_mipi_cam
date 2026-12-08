@@ -50,6 +50,8 @@ find_package(tf2_ros REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+# The ROS-free base library every core library builds on.
+find_package(hobot_core REQUIRED)
 
 #set(PREFIX_PATH x3)
 
@@ -218,6 +220,8 @@ ament_target_dependencies(
   tf2_geometry_msgs
   geometry_msgs
 )
+# 采集、标定和 IMU 的日志走 hobot_core 的日志门面。
+target_link_libraries(${PROJECT_NAME}_plugin hobot_core::hobot_core)
 
 rclcpp_components_register_node(${PROJECT_NAME}_plugin
   PLUGIN "mipi_cam::MipiCamNode"

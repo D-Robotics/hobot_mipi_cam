@@ -46,6 +46,7 @@
 #include "opencv2/core/mat.hpp"
 #include "opencv2/core/types.hpp"
 #include <opencv2/opencv.hpp>
+#include "hobot/core/log.h"
 #ifdef PLATFORM_X5
 #include "GC820/nano2D.h"
 #include "GC820/nano2D_util.h"
@@ -61,7 +62,7 @@ int exec_cmd_ex(const char *cmd, char* res, int max) {
     return -1;
   FILE *pp = popen(cmd, "r");
   if (!pp) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
                  "error, cannot popen cmd: %s\n", cmd);
     return -1;
   }
@@ -70,8 +71,9 @@ int exec_cmd_ex(const char *cmd, char* res, int max) {
   length = max;
   if (max > 1024)
     length = 1024;
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
-              "[%s]->cmd %s, fp=0x%x, len=%d.\n", __func__, cmd, pp, max);
+  HB_LOG_INFO("mipi_cam",
+              "[%s]->cmd %s, fp=0x%x, len=%d.\n", __func__, cmd,
+               static_cast<unsigned>(reinterpret_cast<uintptr_t>(pp)), max);
   while (fgets(tmp, length, pp) != NULL) {
     // printf("exec_cmd_ex -- tmp:%s\n", tmp);
     sscanf(tmp, "%s", res);
@@ -188,7 +190,7 @@ int MipiCamIml::init(std::shared_ptr<struct NodePara> para) {
   auto board_type = getBoardType();
   mipiCap_ptr_ = createMipiCap(board_type);
   if (!mipiCap_ptr_) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
                  "[%s]->cap %s create capture failture.\r\n",
                  __func__, board_type.c_str());
     return -1;
@@ -222,8 +224,8 @@ int MipiCamIml::init(std::shared_ptr<struct NodePara> para) {
   cap_info_.sync_ae_ = nodePare_->sync_ae_;
   cap_info_.print_isp_log_ = nodePare_->print_isp_log_;
   if (mipiCap_ptr_->initEnv() < 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
-                 "[%s]->init %s's mipi host and gpio failure: %s\r\n", __func__, board_type.c_str());
+    HB_LOG_ERROR("mipi_cam",
+                 "[%s]->init %s's mipi host and gpio failure\r\n", __func__, board_type.c_str());
     return -1;
   }
   if ( cap_info_.device_mode_ == "dual") {
@@ -241,7 +243,7 @@ int MipiCamIml::init(std::shared_ptr<struct NodePara> para) {
   }
 
   if (mipiCap_ptr_->init(cap_info_) != 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
                  "[%s]->cap capture init failture.\r\n", __func__);
     return -5;
   }
@@ -253,7 +255,7 @@ int MipiCamIml::init(std::shared_ptr<struct NodePara> para) {
   nodePare_->sub_stream_enable_ = cap_info_.sub_stream_enable_;
   nodePare_->device_mode_ = cap_info_.device_mode_;
 
-  RCLCPP_WARN(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_WARN("mipi_cam",
               "[%s]->cap %s init success.\r\n", __func__, cap_info_.sensor_type.c_str());
   lsInit_ = true;
   return 0;
@@ -261,7 +263,7 @@ int MipiCamIml::init(std::shared_ptr<struct NodePara> para) {
 
 int MipiCamIml::deInit() {
   int ret = 0;
-  RCLCPP_WARN(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_WARN("mipi_cam",
               "mipi_cam deInit start");
   if (lsInit_) {
     lsInit_ = false;
@@ -275,7 +277,7 @@ int MipiCamIml::deInit() {
     ret = mipiCap_ptr_->deInit();
     mipiCap_ptr_ = nullptr;
   }
-  RCLCPP_WARN(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_WARN("mipi_cam",
               "mipi_cam deInit end");
   return ret;
 }
@@ -286,11 +288,11 @@ int MipiCamIml::start() {
   }
   int ret = 0;
   if (mipiCap_ptr_->start()) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
                  "[%s]->cap capture start failture.\r\n", __func__);
     return -1;
   }
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_INFO("mipi_cam",
               "[%s]->w:h=%d:%d.\n",
               __func__,
               nodePare_->image_width_,
@@ -313,7 +315,7 @@ int MipiCamIml::stop() {
     ret = mipiCap_ptr_->stop();
   }
   is_capturing_ = false;
-  RCLCPP_WARN(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_WARN("mipi_cam",
               "mipi_cam is stoped");
   return ret;
 }
@@ -327,8 +329,8 @@ bool MipiCamIml::getImage(builtin_interfaces::msg::Time &stamp,
                           uint32_t &step,
                           std::vector<uint8_t> &data, std::string channel) {
   if (!is_capturing_) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
-                 "[%s][%-%d] Camera isn't captureing", __FILE__, __func__, __LINE__);
+    HB_LOG_ERROR("mipi_cam",
+                 "[%s][%s][%d] Camera isn't captureing", __FILE__, __func__, __LINE__);
     return false;
   }
   struct timespec time_start = {0, 0};
@@ -371,7 +373,7 @@ bool MipiCamIml::getImage(builtin_interfaces::msg::Time &stamp,
     timestamp_sys = (tv.tv_sec * 1000 + tv.tv_usec/1000);
   }
 
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"), "publish laps ms= %lu", (timestamp_sys - video_ptr->timestamp/1000000));
+  HB_LOG_INFO("mipi_cam", "publish laps ms= %lu", (timestamp_sys - video_ptr->timestamp/1000000));
 
   {
     struct timespec ts;
@@ -379,15 +381,13 @@ bool MipiCamIml::getImage(builtin_interfaces::msg::Time &stamp,
     msEnd = (ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
   }
 
-  RCLCPP_INFO_STREAM(rclcpp::get_logger("mipi_cam"),
-                     "getImage channel=" << channel.data()
-                                         << ", enc=" << encoding.data()
-                                         << ", width=" << width
-                                         << ", height=" << height
-                                         << ", step=" << step
-                                         << std::fixed
-                                         << ", ts=" << stamp.sec + stamp.nanosec * 1e-9
-                                         << ", laps ms=" << msEnd - msStart);
+  // 与迁移前的流式写法逐字段等价（std::fixed 对应 %.6f）
+  HB_LOG_INFO("mipi_cam",
+              "getImage channel=%s, enc=%s, width=%u, height=%u, step=%u, "
+              "ts=%.6f, laps ms=%ld",
+              channel.data(), encoding.data(), width, height, step,
+              stamp.sec + stamp.nanosec * 1e-9,
+              static_cast<long>(msEnd - msStart));
 
   return true;
 }
@@ -402,8 +402,8 @@ bool MipiCamIml::getImageMem(
     std::array<uint8_t, 6220800> &data,
     uint32_t &data_size, std::string channel) {
   if (!is_capturing_) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
-                 "[%s][%-%d] Camera isn't captureing", __FILE__, __func__, __LINE__);
+    HB_LOG_ERROR("mipi_cam",
+                 "[%s][%s][%d] Camera isn't captureing", __FILE__, __func__, __LINE__);
     return false;
   }
   // get the image
@@ -461,7 +461,7 @@ bool MipiCamIml::getImageMem(
     timestamp_sys = (tv.tv_sec * 1000 + tv.tv_usec/1000);
   }
 
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"), "publish laps ms= %lu", (timestamp_sys - video_ptr->timestamp/1000000));
+  HB_LOG_INFO("mipi_cam", "publish laps ms= %lu", (timestamp_sys - video_ptr->timestamp/1000000));
 
   {
     struct timespec ts;
@@ -469,15 +469,14 @@ bool MipiCamIml::getImageMem(
     msEnd = (ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
   }
 
-  RCLCPP_INFO_STREAM(rclcpp::get_logger("mipi_cam"),
-                     "getImageMem channel=" << channel.data()
-                                            << ", enc=" << encoding.data()
-                                            << ", width=" << width
-                                            << ", height=" << height
-                                            << ", step=" << step
-                                            << ", sz=" << data_size
-                                            << ", ts=" << stamp.sec << "." << stamp.nanosec
-                                            << ", laps ms=" << msEnd - msStart);
+  // 与迁移前的流式写法逐字段等价
+  HB_LOG_INFO("mipi_cam",
+              "getImageMem channel=%s, enc=%s, width=%u, height=%u, step=%u, "
+              "sz=%u, ts=%d.%u, laps ms=%lu",
+              channel.data(), reinterpret_cast<const char *>(encoding.data()),
+              width, height, step, data_size,
+              static_cast<int>(stamp.sec), static_cast<unsigned>(stamp.nanosec),
+              static_cast<unsigned long>(msEnd - msStart));
 
   return true;
 }
@@ -490,7 +489,7 @@ bool MipiCamIml::getCamCalibration(sensor_msgs::msg::CameraInfo &cam_info,
   }
   auto cal_v_ptr = mipiCap_ptr_->getCalCamInfo();
   if (cal_v_ptr != nullptr && (cal_v_ptr->size() > 0)){
-    RCLCPP_INFO(rclcpp::get_logger("mipi_cap"), "get calibration camera info");
+    HB_LOG_INFO("mipi_cap", "get calibration camera info");
     const sensor_msgs::msg::CameraInfo& cameraInfo = cal_v_ptr->at(0);
     cam_info = cameraInfo;
     scaleSubStreamCamInfo(cam_info, cap_info_.width, cap_info_.height);
@@ -508,7 +507,7 @@ bool MipiCamIml::getDualCamCalibration(sensor_msgs::msg::CameraInfo &cam_info_l,
   }
   auto cal_v_ptr = mipiCap_ptr_->getCalCamInfo();
   if (cal_v_ptr != nullptr && (cal_v_ptr->size() == 2)){
-    RCLCPP_INFO(rclcpp::get_logger("mipi_cap"), "get calibration camera info");
+    HB_LOG_INFO("mipi_cap", "get calibration camera info");
     const sensor_msgs::msg::CameraInfo& cal_l = cal_v_ptr->at(0);
     cam_info_l = cal_l;
     const sensor_msgs::msg::CameraInfo& cal_r = cal_v_ptr->at(1);
@@ -536,7 +535,7 @@ bool MipiCamIml::getDualCamCalibrationSub(sensor_msgs::msg::CameraInfo &cam_info
   auto cal_v_ptr = mipiCap_ptr_->getCalCamInfoSub();
   if (cal_v_ptr != nullptr && (cal_v_ptr->size() == 2))
   {
-    RCLCPP_INFO(rclcpp::get_logger("mipi_cap"), "get calibration camera info");
+    HB_LOG_INFO("mipi_cap", "get calibration camera info");
     const sensor_msgs::msg::CameraInfo &cal_l = cal_v_ptr->at(0);
     cam_info_l = cal_l;
     const sensor_msgs::msg::CameraInfo &cal_r = cal_v_ptr->at(1);
@@ -576,7 +575,7 @@ void MipiCamIml::scaleSubStreamCamInfo(
   double sx = static_cast<double>(target_w) / cam_info.width;
   double sy = static_cast<double>(target_h) / cam_info.height;
 
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_INFO("mipi_cam",
               "Sub-stream scale: %dx%d -> %dx%d (sx=%.4f, sy=%.4f)",
               cam_info.width, cam_info.height, target_w, target_h, sx, sy);
 
@@ -614,7 +613,7 @@ inline void MipiCamIml::NV12_TO_BGR24(unsigned char *_src, unsigned char *_RGBOu
   do {
     int error = n2d_open();
     if (N2D_IS_ERROR(error)) {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),"open context failed! error=%d.\n", error);
+      HB_LOG_ERROR("mipi_cam","open context failed! error=%d.\n", error);
       break;
     }
     std::shared_ptr<n2d_buffer_t> src1 = std::make_shared<n2d_buffer_t>();
@@ -623,40 +622,40 @@ inline void MipiCamIml::NV12_TO_BGR24(unsigned char *_src, unsigned char *_RGBOu
     error = n2d_switch_device(N2D_DEVICE_0);
     if (N2D_IS_ERROR(error))
     {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),"n2d_switch_device failed! error=%d.\n", error);
+      HB_LOG_ERROR("mipi_cam","n2d_switch_device failed! error=%d.\n", error);
       break;
     }
     error = n2d_switch_core(N2D_CORE_0);
     if (N2D_IS_ERROR(error)) {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),"n2d_switch_core failed! error=%d.\n", error);
+      HB_LOG_ERROR("mipi_cam","n2d_switch_core failed! error=%d.\n", error);
       break;
     }
 
     error = n2d_util_allocate_buffer(width, height, N2D_NV12, N2D_0, N2D_LINEAR, N2D_TSC_DISABLE, src1.get());
     if (N2D_IS_ERROR(error))
     {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),"n2d_util_allocate_buffer, error=%d.\n", error);
+      HB_LOG_ERROR("mipi_cam","n2d_util_allocate_buffer, error=%d.\n", error);
       break;
     }
     memcpy(src1->memory, _src, width * height * 1.5);
 
     error = n2d_util_allocate_buffer(width, height, N2D_RGB888, N2D_0, N2D_LINEAR, N2D_TSC_DISABLE, src2.get());
     if (N2D_IS_ERROR(error)) {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),"n2d_util_allocate_buffer, error=%d.\n", error);
+      HB_LOG_ERROR("mipi_cam","n2d_util_allocate_buffer, error=%d.\n", error);
       n2d_free(src1.get());
       break;
     }
 
     error = n2d_blit(src2.get(), N2D_NULL, src1.get(), N2D_NULL, N2D_BLEND_NONE);
     if (N2D_IS_ERROR(error)) {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),"blit error, error=%d.\n", error);
+      HB_LOG_ERROR("mipi_cam","blit error, error=%d.\n", error);
       n2d_free(src1.get());
       n2d_free(src2.get());
       break;
     }
     error = n2d_commit();
     if (N2D_IS_ERROR(error)) {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),"blit error, error=%d.\n", error);
+      HB_LOG_ERROR("mipi_cam","blit error, error=%d.\n", error);
       n2d_free(src1.get());
       n2d_free(src2.get());
       break;

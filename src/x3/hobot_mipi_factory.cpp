@@ -17,7 +17,7 @@
 #include <fstream>
 #include "hobot_mipi_cap.hpp"
 #include "hobot_mipi_cap_iml.hpp"
-#include <rclcpp/rclcpp.hpp>
+#include "hobot/core/log.h"
 
 namespace mipi_cam {
 std::shared_ptr<HobotMipiCap> createMipiCap(const std::string &dev_name) {
@@ -28,7 +28,7 @@ std::shared_ptr<HobotMipiCap> createMipiCap(const std::string &dev_name) {
     cap_ptr = std::make_shared<HobotMipiCapIml>();
   } else {
     cap_ptr = std::make_shared<HobotMipiCapIml>();
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_factory"),
+    HB_LOG_ERROR("mipi_factory",
     "This is't support device type(%s), start defaule capture.\n",dev_name.c_str());
   }
   return cap_ptr;
@@ -61,12 +61,12 @@ std::string getBoardType() {
         board_type_str = "RDKX3 module";
         break;
       default:
-        RCLCPP_INFO(rclcpp::get_logger("mipi_factory"),
+        HB_LOG_INFO("mipi_factory",
           "/sys/class/socinfo/som_name:%d\n", board_type);
         break;
     }
   }
-  RCLCPP_INFO(rclcpp::get_logger("mipi_factory"),
+  HB_LOG_INFO("mipi_factory",
     "board_type %s\n", board_type_str.c_str());
   return board_type_str;
 }

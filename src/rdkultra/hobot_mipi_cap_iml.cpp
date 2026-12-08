@@ -25,13 +25,13 @@
 #include <unistd.h>
 #include <regex>
 
-#include <rclcpp/rclcpp.hpp>
 #include <json/json.h>
+#include "hobot/core/log.h"
 
 namespace mipi_cam {
 
 int HobotMipiCapIml::UpdateConfig(MIPI_CAP_INFO_ST &info) {
-  RCLCPP_DEBUG(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_DEBUG("mipi_cam",
       "config_path : %s.\n", info.config_path.c_str());
   if ((info.sensor_type == "IMX219") || (info.sensor_type == "imx219")) {
     vio_cfg_file_ = info.config_path + "/imx219/vpm.json";
@@ -40,15 +40,15 @@ int HobotMipiCapIml::UpdateConfig(MIPI_CAP_INFO_ST &info) {
     cim_cfg_file_ = info.config_path + "/imx219/cim.json";
     cam_cfg_index_ = 0;
   } else {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
       "[%s]->sensor %s not found.\n", __func__, info.sensor_type.c_str());
     return -1;
   }
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_INFO("mipi_cam",
       "vio_cfg_file_ : %s.\n", vio_cfg_file_.c_str());
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_INFO("mipi_cam",
       "cam_cfg_file_ : %s.\n", cam_cfg_file_.c_str());
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_INFO("mipi_cam",
       "pipeline_idx_ : %d.\n", pipeline_idx_);
 
   std::string pipeline_str = "pipeline" + std::to_string(pipeline_idx_);
@@ -57,7 +57,7 @@ int HobotMipiCapIml::UpdateConfig(MIPI_CAP_INFO_ST &info) {
   {
     std::ifstream cam_file(cam_cfg_file_);
     if (!cam_file.is_open()) {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+      HB_LOG_ERROR("mipi_cam",
         "[%s]->open file error (%s).\n", __func__, cam_cfg_file_.c_str());
       return -1;
     }
@@ -77,7 +77,7 @@ int HobotMipiCapIml::UpdateConfig(MIPI_CAP_INFO_ST &info) {
       writer.write(ofs, root);
       ofs.close();
     }catch (std::runtime_error& e) {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+      HB_LOG_ERROR("mipi_cam",
         "[%s]->update  (%s) config error.\n", __func__, cam_cfg_file_.c_str());
       cam_file.close();
       return -1;
@@ -86,7 +86,7 @@ int HobotMipiCapIml::UpdateConfig(MIPI_CAP_INFO_ST &info) {
   {
     std::ifstream cim_file(cim_cfg_file_);
     if (!cim_file.is_open()) {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+      HB_LOG_ERROR("mipi_cam",
         "[%s]->open file error (%s).\n", __func__, cim_cfg_file_.c_str());
       return -1;
     }
@@ -134,7 +134,7 @@ int HobotMipiCapIml::UpdateConfig(MIPI_CAP_INFO_ST &info) {
       writer.write(ofs, root);
       ofs.close();
     }catch (std::runtime_error& e) {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+      HB_LOG_ERROR("mipi_cam",
         "[%s]->update  (%s) config error.\n", __func__, cim_cfg_file_.c_str());
       cim_file.close();
       return -1;
@@ -144,7 +144,7 @@ int HobotMipiCapIml::UpdateConfig(MIPI_CAP_INFO_ST &info) {
   {
     std::ifstream vio_file(vio_cfg_file_);
     if (!vio_file.is_open()) {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+      HB_LOG_ERROR("mipi_cam",
         "[%s]->open file error (%s).\n", __func__, vio_cfg_file_.c_str());
       return -1;
     }
@@ -173,7 +173,7 @@ int HobotMipiCapIml::UpdateConfig(MIPI_CAP_INFO_ST &info) {
 
   #if 0
       if ((info.width > src_width_) || (info.height > src_height_)) {
-        RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+        HB_LOG_ERROR("mipi_cam",
         "[%s]-> w*h:%d*%d > src_w*src_h:%d*%d\n",
         __func__, info.width, info.height, src_width_, src_height_);
         return -1;
@@ -209,7 +209,7 @@ int HobotMipiCapIml::UpdateConfig(MIPI_CAP_INFO_ST &info) {
       }
   #else
       if ((info.width > src_width_) || (info.height > src_height_)) {
-        RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+        HB_LOG_ERROR("mipi_cam",
         "[%s]-> w*h:%d*%d > src_w*src_h:%d*%d\n",
         __func__, info.width, info.height, src_width_, src_height_);
         return -1;
@@ -259,7 +259,7 @@ int HobotMipiCapIml::UpdateConfig(MIPI_CAP_INFO_ST &info) {
       writer.write(ofs, root);
       ofs.close();
     }catch (std::runtime_error& e) {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+      HB_LOG_ERROR("mipi_cam",
         "[%s]->update json config error.\n", __func__);
       vio_file.close();
       return -1;
@@ -287,11 +287,11 @@ int HobotMipiCapIml::initEnv() {
   }
   listMipiHost(mipi_hosts, mipi_started_, mipi_stoped_);
   if (mipi_started_.size() > 0) { //暂时不能同时启动多个mipi_cam进程
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "The device has already been started\n");
+    HB_LOG_ERROR("mipi_cam", "The device has already been started\n");
     return -1;
   }
   if (mipi_stoped_.size() == 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "There are no available host.\n");
+    HB_LOG_ERROR("mipi_cam", "There are no available host.\n");
     return -1;
   }
   if (board_config_m_.size() == 0) {
@@ -322,18 +322,18 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
   cap_info_ = info;
   
   if (cap_info_.device_mode_.compare("dual") == 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
       "RDK Ultra platform no suppot dual channle camera.\n");
     return -1;
   }
 
 
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_INFO("mipi_cam",
     "Rdkultra init start.\n");
 
   entry_index_ = cap_info_.channel_;
   if (selectSensor(cap_info_.sensor_type, entry_index_, sensor_bus_) < 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
       "not select  sensor!\n");
     return -1;
   }
@@ -344,7 +344,7 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
     }
   }
   if (pipeline_id >= 16) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
       "pipeline is over number 8\n");
     return -1;
   }
@@ -358,7 +358,7 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
   ret = hb_vio_cfg_check(vio_cfg_file_.c_str(), cam_cfg_file_.c_str(),
          cam_cfg_index_);
   if (ret < 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
       "vcs check cfg fail vpm:%s\n vin:%s\n index:%d,error:%d\n",
       cam_cfg_file_.c_str(), vio_cfg_file_.c_str(), cam_cfg_index_, ret);
     return -1;
@@ -366,7 +366,7 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
 
   ret = hb_vio_init(vio_cfg_file_.c_str());
   if (ret != 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
           "hb_vio_init failed, %d", ret);
     return -1;
   } else {
@@ -375,13 +375,13 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
   ret = hb_cam_init(cam_cfg_index_, cam_cfg_file_.c_str());
   if (ret != 0) {
     hb_vio_deinit();
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
           "hb_cam_init failed, %d", ret);
     return -1;
   } else {
     cam_inited_ = true;
   }
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_INFO("mipi_cam",
     "Rdkultra camera init success.\n");
   return ret;
 }
@@ -389,19 +389,19 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
 int HobotMipiCapIml::deInit() {
   int i = 0;
   int ret;
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_INFO("mipi_cam",
     "cam_deinit start.\n");
   if (cam_inited_) {
     ret = hb_cam_deinit(cam_cfg_index_);
     if (ret < 0) {
-     RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+     HB_LOG_ERROR("mipi_cam",
        "hb_cam_deinit fail %d\n", ret);
     }
   }
   if (vio_inited_) {
     ret = hb_vio_deinit();
     if (ret < 0) {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+      HB_LOG_ERROR("mipi_cam",
         "hb_vio_deinit fail %d\n", ret);
     }
   }
@@ -412,20 +412,20 @@ int HobotMipiCapIml::start() {
   int ret = 0;
   int port = 0;
   if (!cam_inited_) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
       "rdkultra camera isn't inited");
     return -1;
   }
   ret = hb_vio_start_pipeline(pipeline_idx_);  // 使能数据通路
   if (ret < 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
       "%d hb_vio_start_pipeline pipeid:%d fail ret %d\n",
       __LINE__, pipeline_idx_, ret);
     return ret;
   }
   ret = hb_cam_start(pipeline_idx_);
   if (ret < 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
       "%d hb_cam_start pipeid:%d fail ret %d\n", __LINE__, port, ret);
     return ret;
   }
@@ -438,19 +438,19 @@ int HobotMipiCapIml::stop() {
   int ret = 0;
   int port = 0;
   if (!started_) {
-     RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+     HB_LOG_ERROR("mipi_cam",
       "rdkultra camera isn't started");
     return -1;
   }
   ret = hb_cam_stop(pipeline_idx_);
   if (ret < 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
       "%d hb_cam_stop pipeid:%d ret %d\n", __LINE__, pipeline_idx_, ret);
     return ret;
   }
   ret = hb_vio_stop_pipeline(pipeline_idx_);  // 停止数据通道
   if (ret < 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
       "%d hb_vio_stop_pipeline pipeid:%d ret %d\n",
       __LINE__, pipeline_idx_, ret);
     return ret;
@@ -470,7 +470,7 @@ int HobotMipiCapIml::getFrame(std::string channel, int* nVOutW, int* nVOutH,
   int i = 0;
   int stride = 0, width = 0, height = 0;
   if (!started_) {
-     RCLCPP_ERROR_ONCE(rclcpp::get_logger("mipi_cam"),
+     HB_LOG_ERROR_ONCE("mipi_cam",
       "rdkultra camera isn't started");
     return -1;
   }
@@ -479,7 +479,7 @@ int HobotMipiCapIml::getFrame(std::string channel, int* nVOutW, int* nVOutH,
     ret = hb_vio_get_data(pipeline_idx_, HB_VIO_PYM_DATA_V2, &pym_buf);
     if (ret < 0) {
       if (ret == -24) {
-        RCLCPP_ERROR_ONCE(rclcpp::get_logger("mipi_cam"),
+        HB_LOG_ERROR_ONCE("mipi_cam",
           "hb_vio_get_data(pipe:%d) no available buf ret:%d\n",
           pipeline_idx_, ret);
       }
@@ -515,7 +515,7 @@ int HobotMipiCapIml::getFrame(std::string channel, int* nVOutW, int* nVOutH,
     }
     if (bufsize < *len) {
       hb_vio_free_pymbuf(pipe_id, HB_VIO_PYM_DATA_V2, &pym_buf);
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+      HB_LOG_ERROR("mipi_cam",
         "buf size(%d) < frame size(%d)", bufsize, *len);
       return -1;
     }
@@ -547,7 +547,7 @@ int HobotMipiCapIml::getFrame(std::string channel, int* nVOutW, int* nVOutH,
     ret = hb_vio_get_data(pipeline_idx_, HB_VIO_PYM_COMMON_DATA, &pym_common_buf);
     if (ret < 0) {
       if (ret == -24) {
-        RCLCPP_ERROR_ONCE(rclcpp::get_logger("mipi_cam"),
+        HB_LOG_ERROR_ONCE("mipi_cam",
           "hb_vio_get_data(pipe:%d) no available buf ret:%d\n",
           pipeline_idx_, ret);
       } else{
@@ -577,7 +577,7 @@ int HobotMipiCapIml::getFrame(std::string channel, int* nVOutW, int* nVOutH,
     }
     if (bufsize < *len) {
       hb_vio_free_pymbuf(pipe_id, HB_VIO_PYM_COMMON_DATA, &pym_common_buf);
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+      HB_LOG_ERROR("mipi_cam",
         "buf size(%d) < frame size(%d)", bufsize, *len);
       return -1;
     }
@@ -609,7 +609,7 @@ int HobotMipiCapIml::getFrame(std::string channel, int* nVOutW, int* nVOutH,
     ret = hb_vio_get_data(pipeline_idx_, HB_VIO_ISP_YUV_DATA, &isp_buf);
     if (ret < 0) {
       if (ret == -24) {
-        RCLCPP_ERROR_ONCE(rclcpp::get_logger("mipi_cam"),
+        HB_LOG_ERROR_ONCE("mipi_cam",
           "hb_vio_get_data(pipe:%d) no available buf ret:%d\n",
           pipeline_idx_, ret);
       } else{
@@ -637,7 +637,7 @@ int HobotMipiCapIml::getFrame(std::string channel, int* nVOutW, int* nVOutH,
     }
     if (bufsize < *len) {
       hb_vio_free_pymbuf(pipe_id, HB_VIO_ISP_YUV_DATA, &isp_buf);
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+      HB_LOG_ERROR("mipi_cam",
         "buf size(%d) < frame size(%d)", bufsize, *len);
       return -1;
     }
@@ -746,7 +746,7 @@ bool HobotMipiCapIml::detectSensor(SENSOR_ID_T &sensor_info, int i2c_bus) {
   exec_cmd_ex(cmd, result, sizeof(result));
   if (strstr(result, "Error") == NULL && strstr(result, "error") == NULL) {
     // 返回结果中不带Error, 说明sensor找到了
-    RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_INFO("mipi_cam",
           "match sensor:%s\n", sensor_info.sensor_name);
     return true;
   }

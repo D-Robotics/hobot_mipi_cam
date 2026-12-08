@@ -14,7 +14,7 @@
 #include "vio/hb_vp_api.h"
 
 #include "x3_vio_vp.h"
-#include <rclcpp/rclcpp.hpp>
+#include "hobot/core/log.h"
 
 int x3_vp_init() {
     VP_CONFIG_S struVpConf;
@@ -23,13 +23,13 @@ int x3_vp_init() {
     HB_VP_SetConfig(&struVpConf);
 
     int ret = HB_VP_Init();
-    RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_INFO("mipi_cam",
       "[%s]->ret %d.", __func__, ret);
     if (!ret) {
-       RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+       HB_LOG_INFO("mipi_cam",
          "hb_vp_init success.\n");
     } else {
-        RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+        HB_LOG_ERROR("mipi_cam",
           "hb_vp_init failed, ret: %d.\n", ret);
     }
     return ret;
@@ -43,12 +43,12 @@ int x3_vp_alloc(vp_param_t *param) {
         ret = HB_SYS_Alloc(&vp_param->mmz_paddr[i],
             (void **)&vp_param->mmz_vaddr[i], vp_param->mmz_size);
         if (!ret) {
-            RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+            HB_LOG_INFO("mipi_cam",
                     "mmzAlloc paddr = 0x%x, vaddr = 0x%x, %d/%d , %d",
                     vp_param->mmz_paddr[i], vp_param->mmz_vaddr[i], i,
                     vp_param->mmz_cnt, vp_param->mmz_size);
         } else {
-            RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+            HB_LOG_ERROR("mipi_cam",
               "hb_vp_alloc failed, ret: %d", ret);
             return -1;
         }
@@ -62,7 +62,7 @@ int x3_vp_free(vp_param_t *param) {
     for (i = 0; i < vp_param->mmz_cnt; i++) {
         ret = HB_SYS_Free(vp_param->mmz_paddr[i], vp_param->mmz_vaddr[i]);
         if (ret == 0) {
-            RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+            HB_LOG_ERROR("mipi_cam",
                 "mmzFree paddr = 0x%x, vaddr = 0x%x i = %d",
                 vp_param->mmz_paddr[i], vp_param->mmz_vaddr[i], i);
         }
@@ -73,10 +73,10 @@ int x3_vp_free(vp_param_t *param) {
 int x3_vp_deinit() {
     int ret = HB_VP_Exit();
     if (ret != 0) {
-        RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+        HB_LOG_INFO("mipi_cam",
           "hb_vp_deinit success\n");
     } else {
-        RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+        HB_LOG_ERROR("mipi_cam",
           "hb_vp_deinit failed, ret: %d\n", ret);
     }
     return ret;

@@ -43,10 +43,11 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <json/json.h>
+#include "hobot/core/log.h"
 
 #define ERR_CON_EQ(ret, a) do {\
 		if ((ret) != (a)) {\
-			RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "%s(%d) failed, ret %d\n", __func__, __LINE__, (int32_t)(ret));\
+			HB_LOG_ERROR("mipi_cam", "%s(%d) failed, ret %d\n", __func__, __LINE__, (int32_t)(ret));\
 			return (ret);\
 		}\
 	} while(0)\
@@ -54,7 +55,7 @@
 
 #define ERR_CON_NE(ret, a) do {\
 		if ((ret) == (a)) {\
-			RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "%s(%d) failed, ret %ld\n", __func__, __LINE__, (ret));\
+			HB_LOG_ERROR("mipi_cam", "%s(%d) failed, ret %ld\n", __func__, __LINE__, (ret));\
 			return (ret);\
 		}\
 	} while(0)\
@@ -79,15 +80,15 @@ int HobotMipiCapIml::initEnv() {
     mipi_hosts = {0,1,2,3,4,5};
   }
 
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"), "this board support mipi:");
+  HB_LOG_INFO("mipi_cap", "this board support mipi:");
   for (auto host : mipi_hosts) {
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"), "host %d", host);
+	HB_LOG_INFO("mipi_cap", "host %d", host);
   }
 
   listMipiHost(mipi_hosts, mipi_started_, mipi_stoped_);
 
   if (mipi_stoped_.size() == 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "There are no available host.\n");
+    HB_LOG_ERROR("mipi_cam", "There are no available host.\n");
     return -1;
   }
 
@@ -126,7 +127,7 @@ int HobotMipiCapIml::mipi_init(MIPI_CAP_INFO_ST &info) {
   if (cap_info_.device_mode_.compare("dual") == 0) {
 	vin_online_isp = 0;
 	if (v_host_info_detect.size() < 2) {
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+		HB_LOG_INFO("mipi_cam",
        		"The detected sensors are 2 less than expected.\n");
 		return -1;
 	}
@@ -223,7 +224,7 @@ int HobotMipiCapIml::mipi_init(MIPI_CAP_INFO_ST &info) {
 	}
   } else {
 	if (v_host_info_detect.size() < 1) {
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+		HB_LOG_INFO("mipi_cam",
 			"The detected sensors are 1 less than expected.\n");
 		return -1;
 	}
@@ -412,16 +413,16 @@ int HobotMipiCapIml::gsml_init(MIPI_CAP_INFO_ST &info) {
 						} else {
 							cal_file_path = cap_info_.config_path + link.calibration_file;
 						}
-						RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+						HB_LOG_WARN("mipi_cap",
 										"Dual cal_file_path: %s",  cal_file_path.c_str());
 						sensor_msgs::msg::CameraInfo cam_l, cam_r;
 						bool cal_ok = mipi_calibration::GetInstance().getDualCamCalibrationIml(cam_l, cam_r, cal_file_path);
 						if(cal_ok) {
 							local_cam_info = {cam_l, cam_r};
-							RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+							HB_LOG_INFO("mipi_cap",
 											"Dual calibration loaded from file: %s", cal_file_path.c_str());
 						} else {
-							RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+							HB_LOG_WARN("mipi_cap",
 											"Calibration file failed: %s, will try EEPROM", cal_file_path.c_str());
 						}
 					}
@@ -479,7 +480,7 @@ int HobotMipiCapIml::gsml_init(MIPI_CAP_INFO_ST &info) {
 					copy_config(&pipe_contex_tmp_2->sensor_config, sensor_cfg);
 					pipe_contex_tmp_2->des_fd = des_fd;
 					if (pipe_contex_tmp_2->sensor_config.camera_slave_config != NULL) {
-						RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "Copy camera slave config");
+						HB_LOG_WARN("mipi_cap", "Copy camera slave config");
 						pipe_contex_tmp_2->sensor_config.camera_config = pipe_contex_tmp_2->sensor_config.camera_slave_config;
 					}
 					pipe_contex_tmp_2->sensor_config.vin_attr->vin_node_attr.cim_attr.mipi_rx = link.mipi_rx2;
@@ -619,7 +620,7 @@ int HobotMipiCapIml::gsml_init_hsmt(const GSML_CONFIG_ST &gsml_cfg) {
 	int ret = 0;
 	int pipeline_num = 0;
 
-	RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_WARN("mipi_cap",
 		"HSMT deserial: managed by sensor driver lib, skip deserial node");
 
 	for (auto link : gsml_cfg.link) {
@@ -662,7 +663,7 @@ int HobotMipiCapIml::gsml_init_hsmt(const GSML_CONFIG_ST &gsml_cfg) {
 			} else {
 				cal_file_path = cap_info_.config_path + link.calibration_file;
 			}
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+			HB_LOG_WARN("mipi_cap",
 							"HSMT cal_file_path: %s", cal_file_path.c_str());
 			sensor_msgs::msg::CameraInfo cam_single;
 			bool cal_ok = mipi_calibration::GetInstance().getCamCalibrationIml_single(cam_single, cal_file_path);
@@ -674,7 +675,7 @@ int HobotMipiCapIml::gsml_init_hsmt(const GSML_CONFIG_ST &gsml_cfg) {
 					cam_info_.push_back(cam_single);
 				}
 			} else {
-				RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+				HB_LOG_WARN("mipi_cap",
 								"HSMT calibration file failed: %s, run without GDC", cal_file_path.c_str());
 			}
 		}
@@ -703,7 +704,7 @@ int HobotMipiCapIml::deInit() {
 	}
 
 	hb_mem_module_close();
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_INFO("mipi_cap",
        "x5_cam_deinit end.\n");
   }
 
@@ -759,7 +760,7 @@ int HobotMipiCapIml::start() {
 int HobotMipiCapIml::stop() {
   int i = 0, ret = 0;
   if (!started_) {
-     RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),
+     HB_LOG_ERROR("mipi_cap",
       "x5 camera isn't started");
     return -1;
   }
@@ -799,14 +800,14 @@ int HobotMipiCapIml::stop() {
 		hbn_vnode_close(contex->vin_node_handle);
 	}
   }
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"), "x5_mipi_cam_stop end.\n");
+  HB_LOG_INFO("mipi_cap", "x5_mipi_cam_stop end.\n");
   return 0;
 }
 
 std::shared_ptr<VideoBuffer> HobotMipiCapIml::getFrame(std::string channel) {
 	std::shared_ptr<VideoBuffer> buff_ptr = nullptr;
 	if (!started_) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+		HB_LOG_ERROR("mipi_cam",
 		"x5 camera isn't started");
 		return buff_ptr;
 	}
@@ -869,7 +870,7 @@ int HobotMipiCapIml::getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::
 	int ret = hbn_vnode_getframe(handle, channel, 1000, &out_img);
 
 	if (ret != 0) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hbn_vnode_getframe handle = %p, channel  = %d,ret = %d failed\n", handle, channel,ret);
+		HB_LOG_ERROR("mipi_cap","hbn_vnode_getframe handle = %p, channel  = %d,ret = %d failed\n", handle, channel,ret);
 		return -1;
 	}
 	hb_mem_invalidate_buf_with_vaddr((uint64_t)out_img.buffer.virt_addr[0],out_img.buffer.size[0]);
@@ -907,7 +908,7 @@ int HobotMipiCapIml::getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::
 	buff_ptr->timestamp = out_img.info.timestamps;
   }                       
                           
-  RCLCPP_DEBUG(rclcpp::get_logger("mipi_cap"),
+  HB_LOG_DEBUG("mipi_cap",
             "capture a frame, handle: %llu, id: %d, timestamps: %f, sys_timestamps: %f, HW timestamp: %f, trig timestamp: %f,"
             "current timestamp: %f, laps ms: %fms, exposure_time: %fms.", 
 			                        handle, buff_ptr->frame_id, timestamps, sys_timestamps, hw_timestamp, tri_timestamp,
@@ -944,7 +945,7 @@ int HobotMipiCapIml::getVnodeFrameGroup(hbn_vnode_handle_t handle, int channel, 
 	int ret = hbn_vnode_getframe_group(handle, channel, 1000, &out_img);
 
 	if (ret != 0) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hbn_vnode_getframe_group handle = %p, channel  = %d,ret = %d failed\n", handle, channel,ret);
+		HB_LOG_ERROR("mipi_cap","hbn_vnode_getframe_group handle = %p, channel  = %d,ret = %d failed\n", handle, channel,ret);
 		return -1;
 	}
 	//hb_mem_invalidate_buf_with_vaddr((uint64_t)out_img.buffer.virt_addr[0],out_img.buffer.size[0]);
@@ -960,15 +961,15 @@ int HobotMipiCapIml::getVnodeFrameGroup(hbn_vnode_handle_t handle, int channel, 
 
 	uint64_t timestamp_1 = tv.tv_sec * 1e9 + tv.tv_usec * 1e3;
 	uint64_t timestamp_2 = ts.tv_sec * 1e9 + ts.tv_nsec;
-    //RCLCPP_DEBUG(rclcpp::get_logger("mipi_cap"),
+    //HB_LOG_DEBUG("mipi_cap",
     //        "capture timestamps= %lu, sys_timestamps= %lu, tv.sec=%d, tv.nsec=%d, trig_tv.sec=%d, trig_tv.nsec=%d", 
 	//		out_img.info.timestamps, out_img.info.sys_timestamps, out_img.info.tv.tv_sec, out_img.info.tv.tv_usec, out_img.info.trig_tv.tv_sec, out_img.info.trig_tv.tv_usec);
 
-    RCLCPP_DEBUG(rclcpp::get_logger("mipi_cap"),
+    HB_LOG_DEBUG("mipi_cap",
             "capture timestamps= %lu, tv.sec=%d, tv.nsec=%d, trig_tv.sec=%d, trig_tv.nsec=%d", 
 			out_img.info.timestamps, out_img.info.tv.tv_sec, out_img.info.tv.tv_usec, out_img.info.trig_tv.tv_sec, out_img.info.trig_tv.tv_usec);
 
-	RCLCPP_DEBUG(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_DEBUG("mipi_cap",
             "system tv.sec=%d, tv.tv_usec=%d, ts.sec=%d, ts.nsec=%d", 
 			tv.tv_sec, tv.tv_usec, ts.tv_sec, ts.tv_nsec);
 
@@ -981,7 +982,7 @@ int HobotMipiCapIml::getVnodeFrameGroup(hbn_vnode_handle_t handle, int channel, 
 	//*timestamp = out_img.info.timestamps;
 	buff_ptr->frame_id = out_img.info.frame_id;
 
-	RCLCPP_DEBUG(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_DEBUG("mipi_cap",
 		"capture laps ms= %d", ((timestamp_2 - out_img.info.timestamps)/1000000));
 	
 	//std::cout << "getVnodeFrame--system time sec:" << tv.tv_sec << ", image time sec:" << out_img.info.tv.tv_sec
@@ -1005,11 +1006,11 @@ int HobotMipiCapIml::getVnodeFrameGroup(hbn_vnode_handle_t handle, int channel, 
 
 void HobotMipiCapIml::multiFrameTask() {
 	if (!started_) {
-	   RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "s600 camera isn't started");
+	   HB_LOG_ERROR("mipi_cam", "s600 camera isn't started");
 	  return;
 	}
 	if (pipe_contex.empty()) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "s600 pipeline  is zero");
+		HB_LOG_ERROR("mipi_cam", "s600 pipeline  is zero");
 	  return;
 	}
 
@@ -1067,7 +1068,7 @@ void HobotMipiCapIml::multiFrameTask() {
 						}
 						buff_ptr->return_data_que();
 					} else {
-						RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hbn_vnode_getframe VSE channel = %d failed ,ret = %d\n", i,ret);
+						HB_LOG_ERROR("mipi_cap","hbn_vnode_getframe VSE channel = %d failed ,ret = %d\n", i,ret);
 						buff_ptr->return_empty_que();
 					}
 				}
@@ -1097,18 +1098,18 @@ int HobotMipiCapIml::create_deserial_node(std::shared_ptr<pipe_contex_t> pipe_co
 	vp_sensor_config_t& sensor_config = pipe_contex->sensor_config;
 	ret = hbn_deserial_create(sensor_config.deserial_attr, &pipe_contex->des_fd);
 	ERR_CON_EQ(ret, 0);
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),"deserial_config:,%02x,%s, des_fd:%ld \n\r" ,sensor_config.deserial_attr->addr, sensor_config.deserial_attr->name, pipe_contex->des_fd);
+	HB_LOG_INFO("mipi_cam","deserial_config:,%02x,%s, des_fd:%ld \n\r" ,sensor_config.deserial_attr->addr, sensor_config.deserial_attr->name, pipe_contex->des_fd);
 	return 0;
 }
 
 int HobotMipiCapIml::create_deserial_node(deserial_config_t *deserial_attr, deserial_handle_t &des_fd) {
 	int32_t ret = 0;
 	if (deserial_attr == nullptr) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"deserial_config is nullptr");
+		HB_LOG_ERROR("mipi_cap","deserial_config is nullptr");
 	}
 	ret = hbn_deserial_create(deserial_attr, &des_fd);
 	ERR_CON_EQ(ret, 0);
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"deserial_config:,%02x,%s, des_fd:%ld \n\r" ,deserial_attr->addr, deserial_attr->name, des_fd);
+	HB_LOG_INFO("mipi_cap","deserial_config:,%02x,%s, des_fd:%ld \n\r" ,deserial_attr->addr, deserial_attr->name, des_fd);
 	return 0;
 }
 
@@ -1292,10 +1293,10 @@ void HobotMipiCapIml::pipeline_connect_param_init(std::shared_ptr<pipe_contex_t>
 			ch_info->is_online_vin_pym = 0;
 
 		//printf("	[%d] [not use isp].\n", pipeline_index);
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"		vin [hw:%d]\n", sensor_config->vin_attr->vin_node_attr.cim_attr.mipi_rx);
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"		pym [hw:%d] [slot_id:%d] [mode:%d]\n",
+		HB_LOG_INFO("mipi_cap","		vin [hw:%d]\n", sensor_config->vin_attr->vin_node_attr.cim_attr.mipi_rx);
+		HB_LOG_INFO("mipi_cap","		pym [hw:%d] [slot_id:%d] [mode:%d]\n",
 			ch_info->pym_hw_id, ch_info->pym_slot_id, ch_info->pym_mode);
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"		vin ->%s-> pym \n",
+		HB_LOG_INFO("mipi_cap","		vin ->%s-> pym \n",
 			get_link_mode_string(ch_info->is_online_vin_pym));
 	// 情景2(需要ISP， 不需要YNR): 固定使用ISP0
 	}else if(pipe_contex->sensor_type_ == PIPELINE_SCENE_ISP_ONLY){
@@ -1315,12 +1316,12 @@ void HobotMipiCapIml::pipeline_connect_param_init(std::shared_ptr<pipe_contex_t>
 		}
 
 		//printf("	[%d] only use [isp only].\n", pipeline_index);
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"		vin [hw:%d]\n", sensor_config->vin_attr->vin_node_attr.cim_attr.mipi_rx);
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"		isp [hw:%d] [slot_id:%d] [mode:%d]\n",
+		HB_LOG_INFO("mipi_cap","		vin [hw:%d]\n", sensor_config->vin_attr->vin_node_attr.cim_attr.mipi_rx);
+		HB_LOG_INFO("mipi_cap","		isp [hw:%d] [slot_id:%d] [mode:%d]\n",
 			ch_info->isp_hw_id, ch_info->isp_slot_id, ch_info->isp_mode);
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"		pym [hw:%d] [slot_id:%d] [mode:%d]\n",
+		HB_LOG_INFO("mipi_cap","		pym [hw:%d] [slot_id:%d] [mode:%d]\n",
 			ch_info->pym_hw_id, ch_info->pym_slot_id, ch_info->pym_mode);
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"		vin ->%s-> isp ->%s-> pym \n",
+		HB_LOG_INFO("mipi_cap","		vin ->%s-> isp ->%s-> pym \n",
 			get_link_mode_string(ch_info->is_online_vin_isp),
 			get_link_mode_string(ch_info->is_online_isp_pym));
 
@@ -1341,15 +1342,15 @@ void HobotMipiCapIml::pipeline_connect_param_init(std::shared_ptr<pipe_contex_t>
 		ch_info->is_online_ynr_pym = 1;
 
 		//printf("	[%d] use [isp + ynr].\n", pipeline_index);
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"		vin [hw:%d]\n", sensor_config->vin_attr->vin_node_attr.cim_attr.mipi_rx);
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"		isp [hw:%d] [slot_id:%d] [mode:%d]\n",
+		HB_LOG_INFO("mipi_cap","		vin [hw:%d]\n", sensor_config->vin_attr->vin_node_attr.cim_attr.mipi_rx);
+		HB_LOG_INFO("mipi_cap","		isp [hw:%d] [slot_id:%d] [mode:%d]\n",
 			ch_info->isp_hw_id, ch_info->isp_slot_id, ch_info->isp_mode);
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"		ynr [hw:%d] [slot_id:%d] [mode:%d]\n",
+		HB_LOG_INFO("mipi_cap","		ynr [hw:%d] [slot_id:%d] [mode:%d]\n",
 			1, ch_info->ynr_slot_id, ch_info->ynr_mode);
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"		pym [hw:%d] [slot_id:%d] [mode:%d]\n",
+		HB_LOG_INFO("mipi_cap","		pym [hw:%d] [slot_id:%d] [mode:%d]\n",
 			ch_info->pym_hw_id, ch_info->pym_slot_id, ch_info->pym_mode);
 
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"		vin ->%s-> isp ->%s-> ynr ->%s-> pym\n",
+		HB_LOG_INFO("mipi_cap","		vin ->%s-> isp ->%s-> ynr ->%s-> pym\n",
 			get_link_mode_string(ch_info->is_online_vin_isp),
 			get_link_mode_string(ch_info->is_online_isp_ynr),
 			get_link_mode_string(ch_info->is_online_ynr_pym));
@@ -1362,7 +1363,7 @@ void HobotMipiCapIml::pipeline_connect_param_init(std::shared_ptr<pipe_contex_t>
 static int check_pym_config(int src_width, int src_height, int width, int height, 
 					int &bl_width, int &bl_height,int &bl_stride, int &roi_sel, int &roi_layer) {
 	if ((src_width & 1) || (src_height & 1) || (width & 1) || (height & 1)) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"), "width and height isn't charmonium, width:%d, height:%d", width, height);
+		HB_LOG_ERROR("mipi_cap", "width and height isn't charmonium, width:%d, height:%d", width, height);
 		return -1;
 	}
 	roi_sel = 0;
@@ -1381,7 +1382,7 @@ static int check_pym_config(int src_width, int src_height, int width, int height
 	int bl_width_16 = (src_width >> 4) & ~1;
 	int bl_height_16 = (src_height >> 4) & ~1;
 	if ((width > src_width) || (height > src_height) || (width < bl_width_16) || (height < bl_height_16) || (height < 134)) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"), "width and height over rang, width:%d, height:%d, src_width:%d, src_height:%d, bl_width_16:%d, bl_height_16:%d", width, height, src_width, src_height, bl_width_16, bl_height_16);
+		HB_LOG_ERROR("mipi_cap", "width and height over rang, width:%d, height:%d, src_width:%d, src_height:%d, bl_width_16:%d, bl_height_16:%d", width, height, src_width, src_height, bl_width_16, bl_height_16);
 		return -1;
 	} else if ((width <= src_width) && (height <= src_height) && (width > bl_width_2) && (height > bl_height_2)) {
 		roi_sel = 0;
@@ -1450,7 +1451,7 @@ static int check_pym_config(int src_width, int src_height, int width, int height
 		bl_height = bl_height_4-2;
 		bl_stride = bl_width_4;
 	} else {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"), "width and height over rang,src_width:%d, src_height:%d, width:%d, height:%d",src_width, src_height,  width, height);
+		HB_LOG_ERROR("mipi_cap", "width and height over rang,src_width:%d, src_height:%d, width:%d, height:%d",src_width, src_height,  width, height);
 		return -1;
 	}
 	return 0;
@@ -1497,7 +1498,7 @@ int HobotMipiCapIml::create_pym_node(std::shared_ptr<pipe_contex_t> pipe_contex,
 			out_height, bl_width, bl_height, bl_stride, roi_sel, roi_layer) == -1) {
 		return -1;
 	}
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"), "creat_pym_node--roi_sel: %d, roi_layer: %d, bl_width: %d, bl_height: %d", roi_sel, roi_layer, bl_width, bl_height);
+	HB_LOG_INFO("mipi_cap", "creat_pym_node--roi_sel: %d, roi_layer: %d, bl_width: %d, bl_height: %d", roi_sel, roi_layer, bl_width, bl_height);
 	pipe_contex->sensor_config.pym_cfg->chn_ctrl.ds_roi_sel[0] = roi_sel;
 	pipe_contex->sensor_config.pym_cfg->chn_ctrl.ds_roi_layer[0] = roi_layer;
 	pipe_contex->sensor_config.pym_cfg->chn_ctrl.ds_roi_info[0].region_width = bl_width;
@@ -1829,7 +1830,7 @@ int HobotMipiCapIml::create_and_run_vflow(std::shared_ptr<pipe_contex_t> pipe_co
 
 
 		if (pipe_contex->gdc_init_valid_r == 1) {
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "X5 start gdc rotation.\n");
+			HB_LOG_WARN("mipi_cap", "X5 start gdc rotation.\n");
 			ret = hbn_vflow_bind_vnode(pipe_contex->vflow_fd,
 								pipe_contex->pym_node_handle,
 								0,
@@ -1839,7 +1840,7 @@ int HobotMipiCapIml::create_and_run_vflow(std::shared_ptr<pipe_contex_t> pipe_co
 			pipe_contex->stream_handle = pipe_contex->gdc_node_handle_r;
 			pipe_contex->stream_group = 0;
 		} else if (pipe_contex->gdc_init_valid == 1) {
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "X5 start gdc cal.\n");
+			HB_LOG_WARN("mipi_cap", "X5 start gdc cal.\n");
 			ret = hbn_vflow_bind_vnode(pipe_contex->vflow_fd,
 								pipe_contex->pym_node_handle,
 								0,
@@ -2102,7 +2103,7 @@ int HobotMipiCapIml::create_and_run_vflow_step2(std::shared_ptr<pipe_contex_t> p
 
 
 		if (pipe_contex->gdc_init_valid_r == 1) {
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "X5 start gdc rotation.\n");
+			HB_LOG_WARN("mipi_cap", "X5 start gdc rotation.\n");
 			ret = hbn_vflow_bind_vnode(pipe_contex->vflow_fd,
 								pipe_contex->pym_node_handle,
 								0,
@@ -2112,7 +2113,7 @@ int HobotMipiCapIml::create_and_run_vflow_step2(std::shared_ptr<pipe_contex_t> p
 			pipe_contex->stream_handle = pipe_contex->gdc_node_handle_r;
 			pipe_contex->stream_group = 0;
 		} else if (pipe_contex->gdc_init_valid == 1) {
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "X5 start gdc cal.\n");
+			HB_LOG_WARN("mipi_cap", "X5 start gdc cal.\n");
 			ret = hbn_vflow_bind_vnode(pipe_contex->vflow_fd,
 								pipe_contex->pym_node_handle,
 								0,
@@ -2154,7 +2155,7 @@ int HobotMipiCapIml::create_and_run_vflow_step2(std::shared_ptr<pipe_contex_t> p
 			pipe_contex->stream_group = 0;
 		}
 		if (pipe_contex->gdc_init_valid_r == 1) {
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "X5 start gdc rotation.\n");
+			HB_LOG_WARN("mipi_cap", "X5 start gdc rotation.\n");
 			ret = hbn_vflow_bind_vnode(pipe_contex->vflow_fd,
 								pipe_contex->stream_handle,
 								0,
@@ -2164,7 +2165,7 @@ int HobotMipiCapIml::create_and_run_vflow_step2(std::shared_ptr<pipe_contex_t> p
 			pipe_contex->stream_handle = pipe_contex->gdc_node_handle_r;
 			pipe_contex->stream_group = 0;
 		} else if (pipe_contex->gdc_init_valid == 1) {
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "X5 start gdc cal.\n");
+			HB_LOG_WARN("mipi_cap", "X5 start gdc cal.\n");
 			ret = hbn_vflow_bind_vnode(pipe_contex->vflow_fd,
 								pipe_contex->stream_handle,
 								0,
@@ -2222,7 +2223,7 @@ bool HobotMipiCapIml::detectSensor(SENSOR_ID_T &sensor_info, int i2c_bus) {
   exec_cmd_ex(cmd, result, sizeof(result));
   if (strstr(result, "Error") == NULL && strstr(result, "error") == NULL) {
     // 返回结果中不带Error, 说明sensor找到了
-    RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_INFO("mipi_cam",
           "match sensor:%s\n", sensor_info.sensor_name);
     return true;
   }
@@ -2511,7 +2512,7 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCapIml::create_gsml_gdc_bin_
 
 	if (pipe_contex == nullptr || cam_pair == nullptr || cam_pair->size() < 2)
 	{
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_ERROR("mipi_cap",
 						 ">>> create_gsml_gdc_bin_stereo: invalid input, cam_pair=%p, size=%zu",
 						 (void *)cam_pair, cam_pair ? cam_pair->size() : 0);
 		return result;
@@ -2519,7 +2520,7 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCapIml::create_gsml_gdc_bin_
 
 	if (!cap_info_.gdc_enable_ || cal_tpye_ != 0)
 	{
-		RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_WARN("mipi_cap",
 						">>> create_gsml_gdc_bin_stereo: gdc_enable=%d, cal_type=%d, skip",
 						cap_info_.gdc_enable_, cal_tpye_);
 		return result;
@@ -2549,11 +2550,11 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCapIml::create_gsml_gdc_bin_
 	}
 	if (src_width <= 0 || src_height <= 0)
 	{
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_ERROR("mipi_cap",
 						 ">>> create_gsml_gdc_bin_stereo: cannot determine src resolution!");
 		return result;
 	}
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_INFO("mipi_cap",
 					">>> create_gsml_gdc_bin_stereo: src=%dx%d, dst=%dx%d, rotation=%.1f, cal_rotation=%.1f",
 					src_width, src_height, cap_info_.width, cap_info_.height,
 					cap_info_.rotation_, cap_info_.cal_rotation_);
@@ -2575,7 +2576,7 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCapIml::create_gsml_gdc_bin_
 	}
 	else
 	{
-		RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_WARN("mipi_cap",
 						">>> create_gsml_gdc_bin_stereo: gen returned %zu bins (expected 2)",
 						gdc_bins.size());
 	}
@@ -2592,7 +2593,7 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCapIml::create_gsml_gdc_bin_single(
 {
 	if (pipe_contex == nullptr || cam_info == nullptr)
 	{
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_ERROR("mipi_cap",
 						 ">>> create_gsml_gdc_bin_single: invalid input, cam_info=%p",
 						 (void *)cam_info);
 		return nullptr;
@@ -2600,7 +2601,7 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCapIml::create_gsml_gdc_bin_single(
 
 	if (!cap_info_.gdc_enable_ || cal_tpye_ != 0)
 	{
-		RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_WARN("mipi_cap",
 						">>> create_gsml_gdc_bin_single: gdc_enable=%d, cal_type=%d, skip",
 						cap_info_.gdc_enable_, cal_tpye_);
 		return nullptr;
@@ -2630,11 +2631,11 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCapIml::create_gsml_gdc_bin_single(
 	}
 	if (src_width <= 0 || src_height <= 0)
 	{
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_ERROR("mipi_cap",
 						 ">>> create_gsml_gdc_bin_single: cannot determine src resolution!");
 		return nullptr;
 	}
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_INFO("mipi_cap",
 					">>> create_gsml_gdc_bin_single: src=%dx%d, dst=%dx%d, rotation=%.1f, cal_rotation=%.1f",
 					src_width, src_height, cap_info_.width, cap_info_.height,
 					cap_info_.rotation_, cap_info_.cal_rotation_);
@@ -2667,7 +2668,7 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCapIml::create_gsml_gdc_bin_single(
 	}
 	else
 	{
-		RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_WARN("mipi_cap",
 						">>> create_gsml_gdc_bin_single: gdc bin generation returned null");
 	}
 

@@ -25,14 +25,48 @@
 #include "rcutils/env.h"
 #include "opencv2/opencv.hpp"
 #include "opencv2/imgcodecs.hpp"
+#include "hobot/core/log.h"
 
 #define PUB_BUF_NUM 5
 namespace mipi_cam {
+namespace {
+// 采集、标定和 IMU 的业务代码通过 hobot_core 的日志门面打日志，tag 与迁移前一致。
+// 这里把每一行交给同名的 ROS logger，用户看到的日志不变。
+// 下沉刻意不持有任何状态：组件卸载之后它必须仍然有效。
+void route_core_logs_to_ros() {
+  hobot::logging::SetSink(
+      [](hobot::logging::Level level, const char* tag, const char* message) {
+    const rclcpp::Logger logger = rclcpp::get_logger(
+        tag != nullptr && tag[0] != '\0' ? tag : "hobot_core");
+    switch (level) {
+      case hobot::logging::Level::kDebug:
+        RCLCPP_DEBUG(logger, "%s", message);
+        break;
+      case hobot::logging::Level::kInfo:
+        RCLCPP_INFO(logger, "%s", message);
+        break;
+      case hobot::logging::Level::kWarn:
+        RCLCPP_WARN(logger, "%s", message);
+        break;
+      case hobot::logging::Level::kFatal:
+        RCLCPP_FATAL(logger, "%s", message);
+        break;
+      case hobot::logging::Level::kError:
+      default:
+        RCLCPP_ERROR(logger, "%s", message);
+        break;
+    }
+  });
+}
+}  // namespace
 
 MipiCamNode::MipiCamNode(const rclcpp::NodeOptions& node_options)
     : m_bIsInit(0),
       Node("mipi_cam", node_options),
       camera_calibration_info_(new sensor_msgs::msg::CameraInfo()) {
+  // 业务代码的日志从这里起进入 ROS 日志体系
+  route_core_logs_to_ros();
+
   nodePare_ = std::make_shared<struct NodePara>();
 
   std::string tros_distro = std::string(std::getenv("TROS_DISTRO")? std::getenv("TROS_DISTRO") : "");

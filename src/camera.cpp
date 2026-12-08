@@ -14,6 +14,7 @@
 
 #include <string>
 #include <memory>
+#include "hobot/core/log.h"
 
 #include "rclcpp/rclcpp.hpp"
 #include "hobot_mipi_node.hpp"
@@ -21,7 +22,7 @@
 using mipi_cam::MipiCamNode;
 
 int main(int argc, char** argv) {
-  RCLCPP_WARN(rclcpp::get_logger("mipi_cam"), "This is version for optimizing camera timestamp!");
+  HB_LOG_WARN("mipi_cam", "This is version for optimizing camera timestamp!");
 
   rclcpp::init(argc, argv);
   rclcpp::NodeOptions opt;

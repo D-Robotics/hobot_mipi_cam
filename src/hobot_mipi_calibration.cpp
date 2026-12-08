@@ -32,8 +32,8 @@
 #include "hb_media_codec.h"
 #include "hb_media_error.h"
 
-#include <rclcpp/rclcpp.hpp>
 #include <json/json.h>
+#include "hobot/core/log.h"
 namespace fs = std::filesystem; 
 
 namespace mipi_cam {
@@ -126,7 +126,7 @@ int mipi_calibration::detectEeprom_lianhe(std::string &device, int &i2c_bus, uin
   char checksum;
   std::string chip_type;
 
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"==========detectEeprom lianhe start==========\n");
+  HB_LOG_INFO("mipi_cap","==========detectEeprom lianhe start==========\n");
 
   for (auto num : i2c_buss) {
     for (auto eeprom_id : eeprom_id_list) {
@@ -140,7 +140,7 @@ int mipi_calibration::detectEeprom_lianhe(std::string &device, int &i2c_bus, uin
 			sum += static_cast<int>(c);
 		});
 
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"eeprom infomation:" \
+		HB_LOG_INFO("mipi_cap","eeprom infomation:" \
 			"\n ----------------" \
 			"\n bus: %d" \
 			"\n check_0: %s" \
@@ -160,7 +160,7 @@ int mipi_calibration::detectEeprom_lianhe(std::string &device, int &i2c_bus, uin
 			device = eeprom_id.device_name;
 			return 0;
 		} else {
-			RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"eeprom check failure bus: %d, addr: %d, device_name: %s", num, eeprom_id.i2c_dev_addr, eeprom_id.device_name);
+			HB_LOG_INFO("mipi_cap","eeprom check failure bus: %d, addr: %d, device_name: %s", num, eeprom_id.i2c_dev_addr, eeprom_id.device_name);
 		}
       }
     }
@@ -192,7 +192,7 @@ int mipi_calibration::detectEeprom_drobot(int i2c_bus, std::string &device, uint
 			break;
 		}
 		std::string buf_str = buf;
-		RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),"i2c bus: %d, EEPROM FLAG: %s\n", i2c_bus, buf_str.c_str());
+		HB_LOG_WARN("mipi_cap","i2c bus: %d, EEPROM FLAG: %s\n", i2c_bus, buf_str.c_str());
 		if (eeprom_id.check_str == buf_str) {
 			i2c_addr = eeprom_id.i2c_dev_addr;
 			device = eeprom_id.device_name;
@@ -211,7 +211,7 @@ int mipi_calibration::detectEeprom_baolong(std::string &device, int &i2c_bus, ui
 	constexpr uint8_t EXPECTED_DIST_TYPE = 0x05;
 
 	std::vector<int> buses = i2c_bus_detect();
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_INFO("mipi_cap",
 					"detectEeprom_baolong: scanning %zu I2C buses...", buses.size());
 
 	for (auto bus : buses)
@@ -236,7 +236,7 @@ int mipi_calibration::detectEeprom_baolong(std::string &device, int &i2c_bus, ui
 			continue;
 		if (lr_camera != EXPECTED_LR_CAMERA)
 		{
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+			HB_LOG_WARN("mipi_cap",
 							"bus %d: L_R_camera=0x%02X (need 0x12, single-EEPROM dual-cam)", bus, lr_camera);
 			continue;
 		}
@@ -253,7 +253,7 @@ int mipi_calibration::detectEeprom_baolong(std::string &device, int &i2c_bus, ui
 		readEeprom16(bus, EEPROM_ADDR, 0x0000, m_buf, 18);
 		std::string m_number(m_buf, strnlen(m_buf, 18));
 
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_INFO("mipi_cap",
 						"Baolong EEPROM detected: bus=%d, addr=0x%02X, M=[%s], S=[%s]",
 						bus, EEPROM_ADDR, m_number.c_str(), EXPECTED_S_NUMBER.c_str());
 
@@ -263,7 +263,7 @@ int mipi_calibration::detectEeprom_baolong(std::string &device, int &i2c_bus, ui
 		return 0;
 	}
 
-	RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_ERROR("mipi_cap",
 					 "detectEeprom_baolong: no matching EEPROM found");
 	return -1;
 }
@@ -341,7 +341,7 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
   }
   const uint8_t calculated_check_value =
 	  static_cast<uint8_t>((sum % 0xFFu) + 1u);
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+  HB_LOG_INFO("mipi_cap",
 	"[yuguang] header checksum stored=0x%02X calculated=0x%02X",
 	static_cast<unsigned int>(check_value),
 	static_cast<unsigned int>(calculated_check_value));
@@ -354,7 +354,7 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
 	cal_param.i2c_bus = i2c_bus;
 
 
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====EepromDrobotHead======" \
+	HB_LOG_INFO("mipi_cap","====EepromDrobotHead======" \
 		"\n ----------------" \
 		"\n bus: %d" \
 		"\n flag: %.8s" \
@@ -449,14 +449,14 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
 		right_awb_otp_data_->awb_info_l_r_ = awb_info_r;
 		right_awb_otp_data_->awb_info_golden_ = awb_info_golden;
 
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====awb_info_l======" \
+		HB_LOG_INFO("mipi_cap","====awb_info_l======" \
 			"\n ----------------" \
-			"\n rg_ratio_3100K: %ld" \
-			"\n bg_ratio_3100K: %ld" \
-			"\n rg_ratio_4000K: %ld" \
-			"\n bg_ratio_4000K: %ld" \
-			"\n rg_ratio_5800K: %ld" \
-			"\n bg_ratio_5800K: %ld" \
+			"\n rg_ratio_3100K: %d" \
+			"\n bg_ratio_3100K: %d" \
+			"\n rg_ratio_4000K: %d" \
+			"\n bg_ratio_4000K: %d" \
+			"\n rg_ratio_5800K: %d" \
+			"\n bg_ratio_5800K: %d" \
 			"\n ----------------",
 			awb_info_l.rg_ratio_3100K,
 			awb_info_l.bg_ratio_3100K,
@@ -466,14 +466,14 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
 			awb_info_l.bg_ratio_5800K
 		);
 
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====awb_info_r======" \
+		HB_LOG_INFO("mipi_cap","====awb_info_r======" \
 			"\n ----------------" \
-			"\n rg_ratio_3100K: %ld" \
-			"\n bg_ratio_3100K: %ld" \
-			"\n rg_ratio_4000K: %ld" \
-			"\n bg_ratio_4000K: %ld" \
-			"\n rg_ratio_5800K: %ld" \
-			"\n bg_ratio_5800K: %ld" \
+			"\n rg_ratio_3100K: %d" \
+			"\n bg_ratio_3100K: %d" \
+			"\n rg_ratio_4000K: %d" \
+			"\n bg_ratio_4000K: %d" \
+			"\n rg_ratio_5800K: %d" \
+			"\n bg_ratio_5800K: %d" \
 			"\n ----------------",
 			awb_info_r.rg_ratio_3100K,
 			awb_info_r.bg_ratio_3100K,
@@ -483,14 +483,14 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
 			awb_info_r.bg_ratio_5800K
 		);
 
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====awb_info_golden======" \
+		HB_LOG_INFO("mipi_cap","====awb_info_golden======" \
 			"\n ----------------" \
-			"\n rg_ratio_3100K: %ld" \
-			"\n bg_ratio_3100K: %ld" \
-			"\n rg_ratio_4000K: %ld" \
-			"\n bg_ratio_4000K: %ld" \
-			"\n rg_ratio_5800K: %ld" \
-			"\n bg_ratio_5800K: %ld" \
+			"\n rg_ratio_3100K: %d" \
+			"\n bg_ratio_3100K: %d" \
+			"\n rg_ratio_4000K: %d" \
+			"\n bg_ratio_4000K: %d" \
+			"\n rg_ratio_5800K: %d" \
+			"\n bg_ratio_5800K: %d" \
 			"\n ----------------",
 			awb_info_golden.rg_ratio_3100K,
 			awb_info_golden.bg_ratio_3100K,
@@ -500,7 +500,7 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
 			awb_info_golden.bg_ratio_5800K
 		);
 
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====m_d_info_l======" \
+		HB_LOG_INFO("mipi_cap","====m_d_info_l======" \
 			"\n ----------------" \
 			"\n width: %d" \
 			"\n height: %d" \
@@ -526,7 +526,7 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
 		// printf("k5:%f\n",m_d_info_l.k5);
 		// printf("k6:%f\n",m_d_info_l.k6);
 
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====m_d_info_r======" \
+		HB_LOG_INFO("mipi_cap","====m_d_info_r======" \
 			"\n ----------------" \
 			"\n width: %d" \
 			"\n height: %d" \
@@ -556,7 +556,7 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
 
 
 
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====r_t_info======" \
+		HB_LOG_INFO("mipi_cap","====r_t_info======" \
 			"\n ----------------" \
 			"\n r11: %f" \
 			"\n r12: %f" \
@@ -675,22 +675,22 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
 			if (readEeprom16(i2c_bus, i2c_addr, 0x0200,
 					(char*)&imu_eeprom_data,
 					sizeof(YuguangImuEepromData_ST)) == false) {
-				RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),
+				HB_LOG_ERROR("mipi_cap",
 					"[yuguang][imu] EEPROM data read failed");
 			} else if (readEeprom16(i2c_bus, i2c_addr, 0x02D8,
 					(char*)&stored_imu_checksum,
 					sizeof(stored_imu_checksum)) == false) {
-				RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),
+				HB_LOG_ERROR("mipi_cap",
 					"[yuguang][imu] EEPROM checksum read failed");
 			} else {
 				const uint8_t* imu_raw_data =
 					reinterpret_cast<const uint8_t*>(&imu_eeprom_data);
-				RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+				HB_LOG_INFO("mipi_cap",
 					"====Yuguang IMU raw data======");
 				for (size_t offset = 0;
 						offset < sizeof(YuguangImuEepromData_ST);
 						offset += 12) {
-					RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+					HB_LOG_INFO("mipi_cap",
 						"0x%04X: %02X %02X %02X %02X %02X %02X "
 						"%02X %02X %02X %02X %02X %02X",
 						static_cast<unsigned int>(0x0200 + offset),
@@ -715,7 +715,7 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
 				}
 				const uint8_t calculated_imu_checksum = static_cast<uint8_t>(
 					(imu_checksum_sum % 0xFFu) + 1u);
-				RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+				HB_LOG_INFO("mipi_cap",
 					"[yuguang][imu] checksum address=0x%04X stored=0x%02X calculated=0x%02X",
 					static_cast<unsigned int>(0x02D8),
 					static_cast<unsigned int>(stored_imu_checksum),
@@ -761,7 +761,7 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
 					imu_param.combined_calibration_.valid_ = true;
 					cal_param.imu_info_.push_back(imu_param);
 
-					RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====Yuguang IMU r_t_info======" \
+					HB_LOG_INFO("mipi_cap","====Yuguang IMU r_t_info======" \
 						"\n ----------------" \
 						"\n r11: %f" \
 						"\n r12: %f" \
@@ -800,7 +800,7 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
 						imu_eeprom_data.accel_to_gyro_coupling;
 					const ImuMatrix3f_ST& g2a_rot =
 						imu_eeprom_data.gyro_to_accel_rotation;
-					RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====Yuguang IMU acc_calib======" \
+					HB_LOG_INFO("mipi_cap","====Yuguang IMU acc_calib======" \
 						"\n ----------------" \
 						"\n acc_scale_misalignment:" \
 						"\n   [0]: %f  [1]: %f  [2]: %f" \
@@ -815,7 +815,7 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
 						imu_eeprom_data.acc_noise_density,
 						imu_eeprom_data.acc_random_walk
 					);
-					RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====Yuguang IMU gyro_calib======" \
+					HB_LOG_INFO("mipi_cap","====Yuguang IMU gyro_calib======" \
 						"\n ----------------" \
 						"\n gyro_scale_misalignment:" \
 						"\n   [0]: %f  [1]: %f  [2]: %f" \
@@ -832,7 +832,7 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
 						imu_eeprom_data.gyro_random_walk,
 						imu_eeprom_data.gravity
 					);
-					RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====Yuguang IMU coupling======" \
+					HB_LOG_INFO("mipi_cap","====Yuguang IMU coupling======" \
 						"\n ----------------" \
 						"\n accel_to_gyro_coupling:" \
 						"\n   [0]: %f  [1]: %f  [2]: %f" \
@@ -851,7 +851,7 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
 						g2a_rot.m20, g2a_rot.m21, g2a_rot.m22
 					);
 				} else {
-					RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),
+					HB_LOG_ERROR("mipi_cap",
 						"[yuguang][imu] checksum mismatch; "
 						"camera calibration remains available");
 				}
@@ -884,7 +884,7 @@ bool mipi_calibration::getCamCalibration_szsyhtl(int i2c_bus, uint16_t i2c_addr)
 					  { sum += static_cast<int>(c); });
 	if (((sum % 255) + 1) != check_value)
 	{
-		RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_WARN("mipi_cap",
 						"szsyhtl eeprom checksum mismatch: calc=%d, eeprom=%d",
 						(sum % 255) + 1, check_value);
 		return false;
@@ -893,7 +893,7 @@ bool mipi_calibration::getCamCalibration_szsyhtl(int i2c_bus, uint16_t i2c_addr)
 	struct CalibrationParams cal_param;
 	cal_param.eeprom_name_ = "szsyhtl";
 	cal_param.i2c_bus = i2c_bus;
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_INFO("mipi_cap",
 					"====szsyhtl head====\n bus:%d flag:%.8s camType:%d cal_type:%d "
 					"ver:%d.%d angle:%d d_num:%d",
 					i2c_bus, head->flag, head->camType, head->cal_tpye,
@@ -915,7 +915,7 @@ bool mipi_calibration::getCamCalibration_szsyhtl(int i2c_bus, uint16_t i2c_addr)
 	// }
 	if (head->camType != 0x01)
 	{
-		RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_WARN("mipi_cap",
 						"szsyhtl: unexpected camType=%d, expect 0x01 (dual)",
 						head->camType);
 		return false;
@@ -952,19 +952,19 @@ bool mipi_calibration::getCamCalibration_szsyhtl(int i2c_bus, uint16_t i2c_addr)
 		return false;
 	}
 
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_INFO("mipi_cap",
 					"====szsyhtl L==== %dx%d fx:%f fy:%f cx:%f cy:%f",
 					m_d_info_l.width, m_d_info_l.height,
 					m_d_info_l.fx, m_d_info_l.fy, m_d_info_l.cx, m_d_info_l.cy);
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_INFO("mipi_cap",
 					"====szsyhtl R==== %dx%d fx:%f fy:%f cx:%f cy:%f",
 					m_d_info_r.width, m_d_info_r.height,
 					m_d_info_r.fx, m_d_info_r.fy, m_d_info_r.cx, m_d_info_r.cy);
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_INFO("mipi_cap",
 					"====szsyhtl RT==== r11:%f ... r33:%f tx:%f ty:%f tz:%f",
 					r_t_info.r11, r_t_info.r33, r_t_info.tx, r_t_info.ty, r_t_info.tz);
 
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====m_d_info_l======" \
+	HB_LOG_INFO("mipi_cap","====m_d_info_l======" \
       "\n ----------------" \
       "\n width: %d" \
       "\n height: %d" \
@@ -997,7 +997,7 @@ bool mipi_calibration::getCamCalibration_szsyhtl(int i2c_bus, uint16_t i2c_addr)
       m_d_info_l.d[7]
   );
 
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====m_d_info_r======" \
+  HB_LOG_INFO("mipi_cap","====m_d_info_r======" \
       "\n ----------------" \
       "\n width: %d" \
       "\n height: %d" \
@@ -1030,7 +1030,7 @@ bool mipi_calibration::getCamCalibration_szsyhtl(int i2c_bus, uint16_t i2c_addr)
       m_d_info_r.d[7]
   );
 
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====r_t_info======" \
+  HB_LOG_INFO("mipi_cap","====r_t_info======" \
       "\n ----------------" \
       "\n r11: %f" \
       "\n r12: %f" \
@@ -1153,13 +1153,13 @@ bool mipi_calibration::getCamCalibration_union(int i2c_bus, uint16_t i2c_addr) {
 	std::for_each(head_buf.begin(), head_buf.end(), [&sum](char c) {
 	  sum += static_cast<int>(c);
 	});
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"sum % 255 + 1 : %x, check_value : %x", sum % 255 + 1, check_value);
+	HB_LOG_INFO("mipi_cap","sum % 255 + 1 : %x, check_value : %x", sum % 255 + 1, check_value);
 	if (((sum % 255) + 1) == check_value) {
 	  EepromDrobotHead_ST* head_buf_ptr = (EepromDrobotHead_ST *)head_buf.data();
   	  struct CalibrationParams cal_param;
 	  cal_param.eeprom_name_ = "union";
 	  cal_param.i2c_bus = i2c_bus;
-	  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====EepromDrobotHead======" \
+	  HB_LOG_INFO("mipi_cap","====EepromDrobotHead======" \
 		  "\n ----------------" \
 		  "\n bus: %d" \
 		  "\n flag: %s" \
@@ -1213,7 +1213,7 @@ bool mipi_calibration::getCamCalibration_union(int i2c_bus, uint16_t i2c_addr) {
 			  return false;
 		  }
 
-		  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====w_h_info======" \
+		  HB_LOG_INFO("mipi_cap","====w_h_info======" \
 			"\n ----------------" \
 			"\n width: %d" \
 			"\n height: %d" \
@@ -1222,7 +1222,7 @@ bool mipi_calibration::getCamCalibration_union(int i2c_bus, uint16_t i2c_addr) {
 			w_h_info.height
 		  );
 
-		  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====m_d_info_l======" \
+		  HB_LOG_INFO("mipi_cap","====m_d_info_l======" \
 			  "\n ----------------" \
 			  "\n fx: %lf" \
 			  "\n fy: %lf" \
@@ -1244,7 +1244,7 @@ bool mipi_calibration::getCamCalibration_union(int i2c_bus, uint16_t i2c_addr) {
 		  // printf("k5:%f\n",m_d_info_l.k5);
 		  // printf("k6:%f\n",m_d_info_l.k6);
   
-		  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====m_d_info_r======" \
+		  HB_LOG_INFO("mipi_cap","====m_d_info_r======" \
 			  "\n ----------------" \
 			  "\n fx: %lf" \
 			  "\n fy: %lf" \
@@ -1269,7 +1269,7 @@ bool mipi_calibration::getCamCalibration_union(int i2c_bus, uint16_t i2c_addr) {
   
   
   
-		  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====r_t_info======" \
+		  HB_LOG_INFO("mipi_cap","====r_t_info======" \
 			  "\n ----------------" \
 			  "\n r11: %lf" \
 			  "\n r12: %lf" \
@@ -1315,7 +1315,7 @@ bool mipi_calibration::getCamCalibration_union(int i2c_bus, uint16_t i2c_addr) {
 			&& m_d_info_l.d[3] == 0.0 && m_d_info_r.d[3] == 0.0 && m_d_info_l.d[6] == 0.0 && m_d_info_r.d[6] == 0.0
 			&& m_d_info_l.d[7] == 0.0 && m_d_info_r.d[7] == 0.0) {
 				// if cal_tpye is 0x00 and d[2] d[3] d[6] d[7] are all 0, then change to fisheye calibration
-				RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "change to fisheye calibration");
+				HB_LOG_WARN("mipi_cap", "change to fisheye calibration");
 				cal_param.cam_info_[0].distortion_model = cal_param.cam_info_[1].distortion_model = sensor_msgs::distortion_models::EQUIDISTANT;
 				head_buf_ptr->cal_tpye = 0x01;
 				head_buf_ptr->d_num = 4;
@@ -1447,7 +1447,7 @@ bool mipi_calibration::getCamCalibration_union(int i2c_bus, uint16_t i2c_addr) {
 			imu_param.gyro_n_w_ = gyro_n_w;
 			imu_param.r_t_info_ = r_t_info;
 
-			RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====acc_info======" \
+			HB_LOG_INFO("mipi_cap","====acc_info======" \
 				"\n ----------------" \
 				"\n mislign_00: %lf" \
 				"\n mislign_01: %lf" \
@@ -1486,7 +1486,7 @@ bool mipi_calibration::getCamCalibration_union(int i2c_bus, uint16_t i2c_addr) {
 				acc_n_w.w
 			);
 			
-			RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====gyro_info======" \
+			HB_LOG_INFO("mipi_cap","====gyro_info======" \
 				"\n ----------------" \
 				"\n mislign_00: %lf" \
 				"\n mislign_01: %lf" \
@@ -1525,7 +1525,7 @@ bool mipi_calibration::getCamCalibration_union(int i2c_bus, uint16_t i2c_addr) {
 				gyro_n_w.w
 			);
 
-			RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====IMU r_t_info======" \
+			HB_LOG_INFO("mipi_cap","====IMU r_t_info======" \
 				"\n ----------------" \
 				"\n r11: %lf" \
 				"\n r12: %lf" \
@@ -1590,7 +1590,7 @@ bool mipi_calibration::getCamCalibration_abham(int i2c_bus, uint16_t i2c_addr) {
   	  struct CalibrationParams cal_param;
 	  cal_param.eeprom_name_ = "sz_abham";
 	  cal_param.i2c_bus = i2c_bus;  
-	  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====EepromDrobotHead======" \
+	  HB_LOG_INFO("mipi_cap","====EepromDrobotHead======" \
 		  "\n ----------------" \
 		  "\n bus: %d" \
 		  "\n flag: %s" \
@@ -1640,7 +1640,7 @@ bool mipi_calibration::getCamCalibration_abham(int i2c_bus, uint16_t i2c_addr) {
 			  return false;
 		  }
 		  
-		  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====m_d_info_l======" \
+		  HB_LOG_INFO("mipi_cap","====m_d_info_l======" \
 			  "\n ----------------" \
 			  "\n width: %d" \
 			  "\n height: %d" \
@@ -1666,7 +1666,7 @@ bool mipi_calibration::getCamCalibration_abham(int i2c_bus, uint16_t i2c_addr) {
 		  // printf("k5:%f\n",m_d_info_l.k5);
 		  // printf("k6:%f\n",m_d_info_l.k6);
   
-		  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====m_d_info_r======" \
+		  HB_LOG_INFO("mipi_cap","====m_d_info_r======" \
 			  "\n ----------------" \
 			  "\n width: %d" \
 			  "\n height: %d" \
@@ -1695,7 +1695,7 @@ bool mipi_calibration::getCamCalibration_abham(int i2c_bus, uint16_t i2c_addr) {
   
   
   
-		  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"====r_t_info======" \
+		  HB_LOG_INFO("mipi_cap","====r_t_info======" \
 			  "\n ----------------" \
 			  "\n r11: %f" \
 			  "\n r12: %f" \
@@ -1925,7 +1925,7 @@ bool mipi_calibration::getDualCamCalibrationFromEeprom_baolong(std::vector<senso
 	std::string device;
 	if (detectEeprom_baolong(device, i2c_bus, i2c_addr) != 0)
 	{
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_ERROR("mipi_cap",
 						 "Baolong EEPROM not detected");
 		return false;
 	}
@@ -1936,7 +1936,7 @@ bool mipi_calibration::getDualCamCalibrationFromEeprom_baolong(std::vector<senso
 	if (!readEeprom16(i2c_bus, i2c_addr, CAL_DATA_ADDR,
 							reinterpret_cast<char *>(cal_buf.data()), CAL_DATA_SIZE))
 	{
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_ERROR("mipi_cap",
 						 "Failed to read calibration data at 0x%04X (%zu bytes)", CAL_DATA_ADDR, CAL_DATA_SIZE);
 		return false;
 	}
@@ -1944,7 +1944,7 @@ bool mipi_calibration::getDualCamCalibrationFromEeprom_baolong(std::vector<senso
 	if (!readEeprom16(i2c_bus, i2c_addr, 0x00E2,
 							reinterpret_cast<char *>(crc_buf), 2))
 	{
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_ERROR("mipi_cap",
 						 "Failed to read CRC at 0x00E2");
 		return false;
 	}
@@ -1956,19 +1956,19 @@ bool mipi_calibration::getDualCamCalibrationFromEeprom_baolong(std::vector<senso
 	uint16_t crc_actual = static_cast<uint16_t>(sum & 0xFFFF);
 	if (crc_actual != crc_expected)
 	{
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_ERROR("mipi_cap",
 						 "CRC mismatch: expected=0x%04X, actual=0x%04X", crc_expected, crc_actual);
 		return false;
 	}
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"), "EEPROM CRC OK: 0x%04X", crc_actual);
+	HB_LOG_INFO("mipi_cap", "EEPROM CRC OK: 0x%04X", crc_actual);
 	const auto *cal = reinterpret_cast<const CalDualCamInfo_BaoLong_ST *>(cal_buf.data());
 	if (cal->distortion_type != 0x05)
 	{
-		RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_WARN("mipi_cap",
 						"Distortion_Type=0x%02X (expected 0x05), proceeding", cal->distortion_type);
 	}
 	
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_INFO("mipi_cap",
 					"Baolong calibration:"
 					"\n  Left:  fx=%.4f fy=%.4f cx=%.4f cy=%.4f"
 					"\n         k1~k6=[%.6f, %.6f, %.6f, %.6f, %.6f, %.6f] p1=%.6f p2=%.6f"
@@ -2075,7 +2075,7 @@ bool mipi_calibration::getDualCamCalibrationFromEeprom_baolong(std::vector<senso
 #endif
 	for (int i = 0; i < 12; ++i)
 		cam_info[1].p[i] = P_r.at<double>(i / 4, i % 4);
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_INFO("mipi_cap",
 					"Baolong dual-cam calibration loaded (bus=%d, addr=0x%02X, %ux%u)"
 					"\n  Left:  fx=%.2f fy=%.2f cx=%.2f cy=%.2f"
 					"\n  Right: fx=%.2f fy=%.2f cx=%.2f cy=%.2f"
@@ -2084,7 +2084,7 @@ bool mipi_calibration::getDualCamCalibrationFromEeprom_baolong(std::vector<senso
 					cal->fxl, cal->fyl, cal->cxl, cal->cyl,
 					cal->fxr, cal->fyr, cal->cxr, cal->cyr,
 					std::sqrt(cal->tx * cal->tx + cal->ty * cal->ty + cal->tz * cal->tz));
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_INFO("mipi_cap",
 					"Baolong dual-cam calibration loaded (bus=%d, addr=0x%02X, %ux%u)"
 					"\n  ---- Left Camera ----"
 					"\n    K: fx=%.4f fy=%.4f cx=%.4f cy=%.4f"
@@ -2138,7 +2138,7 @@ bool mipi_calibration::getDualCamCalibrationFromEeprom_baolong(std::vector<senso
 bool mipi_calibration::getDualCamCalibrationIml(sensor_msgs::msg::CameraInfo &cam_info_l, sensor_msgs::msg::CameraInfo &cam_info_r,
 																const std::string &file_path)
 {
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cam"), "cal_file:%s", file_path.c_str());
+	HB_LOG_INFO("mipi_cam", "cal_file:%s", file_path.c_str());
 	try
 	{
 		if ((file_path.length() == 0) || (file_path == "default"))
@@ -2148,7 +2148,7 @@ bool mipi_calibration::getDualCamCalibrationIml(sensor_msgs::msg::CameraInfo &ca
 		cv::FileStorage fs(file_path.c_str(), cv::FileStorage::READ);
 		if (!fs.isOpened())
 		{
-			RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+			HB_LOG_INFO("mipi_cam",
 							"Camera calibration file: %s is not exist!"
 							"\nIf you need calibration msg, please make sure the calibration file path is correct and the calibration file exists!",
 							file_path.c_str());
@@ -2224,7 +2224,7 @@ bool mipi_calibration::getDualCamCalibrationIml(sensor_msgs::msg::CameraInfo &ca
 		else
 		{
 			cam_info_l.distortion_model = cam_info_r.distortion_model = sensor_msgs::distortion_models::PLUMB_BOB;
-			RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+			HB_LOG_INFO("mipi_cam",
 							"Camera calibration file did not specify distortion model, "
 							"assuming plumb bob");
 		}
@@ -2234,7 +2234,7 @@ bool mipi_calibration::getDualCamCalibrationIml(sensor_msgs::msg::CameraInfo &ca
 	}
 	catch (cv::Exception &e)
 	{
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+		HB_LOG_ERROR("mipi_cam",
 						 "Unable to parse camera calibration file normally:%s",
 						 e.what());
 		return false;
@@ -2265,7 +2265,7 @@ bool mipi_calibration::getCamCalibrationIml_single(sensor_msgs::msg::CameraInfo 
 		std::ifstream fin(cal_file.c_str());
 		if (!fin)
 		{
-			RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+			HB_LOG_INFO("mipi_cam",
 							"Camera calibration file: %s is not exist!"
 							"\nIf you need calibration msg, please make sure the calibration file path is correct and the calibration file exists!",
 							cal_file.c_str());
@@ -2311,7 +2311,7 @@ bool mipi_calibration::getCamCalibrationIml_single(sensor_msgs::msg::CameraInfo 
 		else
 		{
 			cam_info.distortion_model = sensor_msgs::distortion_models::PLUMB_BOB;
-			RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+			HB_LOG_INFO("mipi_cam",
 							"Camera calibration file did not specify distortion model, "
 							"assuming plumb bob");
 		}
@@ -2327,13 +2327,13 @@ bool mipi_calibration::getCamCalibrationIml_single(sensor_msgs::msg::CameraInfo 
 		{
 			cam_info.d[i] = distortion_coefficients_data[i].as<double>();
 		}
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+		HB_LOG_INFO("mipi_cam",
 						"[getCamCalibration]->parse calibration file successfully");
 		return true;
 	}
 	catch (YAML::Exception &e)
 	{
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+		HB_LOG_ERROR("mipi_cam",
 						 "Unable to parse camera calibration file normally:%s",
 						 e.what());
 		return false;

@@ -26,6 +26,7 @@
 #include <iostream>
 #include "icm42688.hpp"
 #include <cmath>
+#include "hobot/core/log.h"
 
 namespace imu_sensor
 {
@@ -43,7 +44,7 @@ int icm42688::set_path(std::vector<DeviceInfo_T> &dev_info) {
 bool icm42688::write_sysfs_int(const std::string & path, int val) {
     FILE *fp = fopen(path.c_str(), "w");
     if (!fp) {
-        RCLCPP_ERROR(rclcpp::get_logger("icm42600"), "Failed to open %s: %s",
+        HB_LOG_ERROR("icm42600", "Failed to open %s: %s",
                      path.c_str(), strerror(errno));
         return false;
     }
@@ -55,7 +56,7 @@ bool icm42688::write_sysfs_int(const std::string & path, int val) {
 bool icm42688::write_sysfs_double(const std::string & path, double val) {
     FILE *fp = fopen(path.c_str(), "w");
     if (!fp) {
-        RCLCPP_ERROR(rclcpp::get_logger("icm42600"), "Failed to open %s: %s",
+        HB_LOG_ERROR("icm42600", "Failed to open %s: %s",
                      path.c_str(), strerror(errno));
         return false;
     }
@@ -67,13 +68,13 @@ bool icm42688::write_sysfs_double(const std::string & path, double val) {
 bool icm42688::read_sysfs_double(const std::string & path, double & out) {
     FILE *fp = fopen(path.c_str(), "r");
     if (!fp) {
-        RCLCPP_ERROR(rclcpp::get_logger("icm42600"), "Failed to open %s: %s",
+        HB_LOG_ERROR("icm42600", "Failed to open %s: %s",
                      path.c_str(), strerror(errno));
         return false;
     }
     float f;
     if (fscanf(fp, "%f", &f) != 1) {
-        RCLCPP_ERROR(rclcpp::get_logger("icm42600"), "Failed to parse %s", path.c_str());
+        HB_LOG_ERROR("icm42600", "Failed to parse %s", path.c_str());
         fclose(fp);
         return false;
     }
@@ -115,7 +116,7 @@ bool icm42688::has_split_iio_layout() const {
         }
     }
     if (has_gyro && has_accel) {
-        RCLCPP_WARN(rclcpp::get_logger("icm42688"),
+        HB_LOG_WARN("icm42688",
                     "Detected split IIO layout for ICM42688 (gyro=%d accel=%d fsync=%d).",
                     has_gyro, has_accel, has_fsync);
         return true;
@@ -178,7 +179,7 @@ int icm42688::init() {
         }
         if (!read_sysfs_double(gyro_dev_path + "/in_anglvel_scale", split_gyro_scale_) ||
             !read_sysfs_double(accel_dev_path + "/in_accel_scale", split_accel_scale_)) {
-            RCLCPP_ERROR(rclcpp::get_logger("icm42688"),
+            HB_LOG_ERROR("icm42688",
                          "Failed to read split IIO scales from %s and %s",
                          gyro_dev_path.c_str(), accel_dev_path.c_str());
             return -1;
@@ -190,7 +191,7 @@ int icm42688::init() {
 
     // 检查 ODR 是否合法
     if (odr != 200.0 && odr != 500.0) {
-        RCLCPP_WARN(rclcpp::get_logger("icm42688"),
+        HB_LOG_WARN("icm42688",
                     "ODR %.1f not in {200,500}, falling back to 200 Hz", odr);
         odr = 200.0;
     }
@@ -201,7 +202,7 @@ int icm42688::init() {
 
     // ----- 初始化 IIO 设备 -----
     if (!configure_device(odr)) {
-        RCLCPP_FATAL(rclcpp::get_logger("icm42688"), "Failed to configure IIO device, exiting.");
+        HB_LOG_FATAL("icm42688", "Failed to configure IIO device, exiting.");
         return -1;
     }
     initialized = 1;
@@ -236,10 +237,10 @@ bool icm42688::configure_device(double odr) {
     // 1. 设置采样频率（ODR）
     std::string freq_path = sysfs_root_ + "/sampling_frequency";
     if (!write_sysfs_double(freq_path, odr)) {
-        RCLCPP_ERROR(rclcpp::get_logger("icm42688"), "Cannot set sampling_frequency to %.1f", odr);
+        HB_LOG_ERROR("icm42688", "Cannot set sampling_frequency to %.1f", odr);
         return false;
     }
-    RCLCPP_INFO(rclcpp::get_logger("icm42688"), "Set sampling_frequency = %.1f Hz", odr);
+    HB_LOG_INFO("icm42688", "Set sampling_frequency = %.1f Hz", odr);
 
     // 2. 使能扫描元素（通道顺序不重要，由 IIO 驱动决定）
     const std::vector<std::string> scan_elements = {
@@ -265,7 +266,7 @@ bool icm42688::configure_device(double odr) {
     read_sysfs_double(sysfs_root_ + "/in_temp_scale", temp_scale_);
     read_sysfs_double(sysfs_root_ + "/in_temp_offset", temp_offset_);
 
-    RCLCPP_INFO(rclcpp::get_logger("icm42688"),
+    HB_LOG_INFO("icm42688",
                 "Scales: accel=%.9f, gyro=%.9f, temp=%.9f, temp_offset=%.3f",
                 accel_scale_, gyro_scale_, temp_scale_, temp_offset_);
 
@@ -277,12 +278,12 @@ bool icm42688::configure_device(double odr) {
     // 6. 打开 IIO 字符设备
     fd_ = open(dev_path_.c_str(), O_RDONLY);
     if (fd_ < 0) {
-        RCLCPP_ERROR(rclcpp::get_logger("icm42688"), "Cannot open %s: %s",
+        HB_LOG_ERROR("icm42688", "Cannot open %s: %s",
                      dev_path_.c_str(), strerror(errno));
         return false;
     }
 
-    RCLCPP_INFO(rclcpp::get_logger("icm42688"), "IIO device %s opened successfully", dev_path_.c_str());
+    HB_LOG_INFO("icm42688", "IIO device %s opened successfully", dev_path_.c_str());
     return true;
 }
 
@@ -300,11 +301,11 @@ int icm42688::read_data(ImuData_T *data) {
     ssize_t read_len;
     read_len = read(fd_, &sample, sizeof(Sample));
     if (read_len < 0) {
-        RCLCPP_ERROR(rclcpp::get_logger("icm42688"), "read error: %s", strerror(errno));
+        HB_LOG_ERROR("icm42688", "read error: %s", strerror(errno));
         return -1;
     }
     if (read_len != sizeof(Sample)) {
-        RCLCPP_WARN(rclcpp::get_logger("icm42688"), "Short read: %zd bytes", read_len);
+        HB_LOG_WARN("icm42688", "Short read: %zd bytes", read_len);
         return -1;
     }
 

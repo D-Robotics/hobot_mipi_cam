@@ -44,10 +44,11 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <json/json.h>
+#include "hobot/core/log.h"
 
 #define ERR_CON_EQ(ret, a) do {\
 		if ((ret) != (a)) {\
-			RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "%s(%d) failed, ret %d\n", __func__, __LINE__, (int32_t)(ret));\
+			HB_LOG_ERROR("mipi_cam", "%s(%d) failed, ret %d\n", __func__, __LINE__, (int32_t)(ret));\
 			return (ret);\
 		}\
 	} while(0)\
@@ -55,7 +56,7 @@
 
 #define ERR_CON_NE(ret, a) do {\
 		if ((ret) == (a)) {\
-			RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "%s(%d) failed, ret %ld\n", __func__, __LINE__, (ret));\
+			HB_LOG_ERROR("mipi_cam", "%s(%d) failed, ret %ld\n", __func__, __LINE__, (ret));\
 			return (ret);\
 		}\
 	} while(0)\
@@ -79,16 +80,16 @@ int HobotMipiCapIml::initEnv() {
     mipi_hosts = {0,1,2,3};
   }
 
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"), "this board support mipi:");
+  HB_LOG_INFO("mipi_cap", "this board support mipi:");
   for (auto host : mipi_hosts) {
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"), "host %d", host);
+	HB_LOG_INFO("mipi_cap", "host %d", host);
   }
 
 
   listMipiHost(mipi_hosts, mipi_started_, mipi_stoped_);
 
   if (mipi_stoped_.size() == 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "There are no available host.\n");
+    HB_LOG_ERROR("mipi_cam", "There are no available host.\n");
     return -1;
   }
   if (board_config_m_.size() == 0) {
@@ -128,7 +129,7 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
 		}
 	}
 	if (v_host_info_detect.size() < 2) {
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+		HB_LOG_INFO("mipi_cam",
        		"The detected sensors are 2 less than expected.\n");
 		return -1;
 	}
@@ -314,7 +315,7 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
 			}
 		}
 		if (v_host_info_detect.size() < 1) {
-			RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+			HB_LOG_INFO("mipi_cam",
 				"The detected sensors are 1 less than expected.\n");
 			return -1;
 		}
@@ -419,7 +420,7 @@ int HobotMipiCapIml::deInit() {
 	}
 
 	hb_mem_module_close();
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_INFO("mipi_cap",
        "x5_cam_deinit end.\n");
   }
 
@@ -491,7 +492,7 @@ int HobotMipiCapIml::start() {
 int HobotMipiCapIml::stop() {
   int i = 0, ret = 0;
   if (!started_) {
-     RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),
+     HB_LOG_ERROR("mipi_cap",
       "x5 camera isn't started");
     return -1;
   }
@@ -516,14 +517,14 @@ int HobotMipiCapIml::stop() {
     ret = hbn_vflow_stop(contex.vflow_fd);
     ERR_CON_EQ(ret, 0);
   }
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"), "x5_mipi_cam_stop end.\n");
+  HB_LOG_INFO("mipi_cap", "x5_mipi_cam_stop end.\n");
   return 0;
 }
 
 std::shared_ptr<VideoBuffer> HobotMipiCapIml::getFrame(std::string channel) {
 	std::shared_ptr<VideoBuffer> buff_ptr = nullptr;
 	if (!started_) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+		HB_LOG_ERROR("mipi_cam",
 		"x5 camera isn't started");
 		return buff_ptr;
 	}
@@ -590,7 +591,7 @@ int HobotMipiCapIml::getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::
 	int ret = hbn_vnode_getframe(handle, channel, 1000, &out_img);
 
 	if (ret != 0) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hbn_vnode_getframe VSE channel  = %d,ret = %d failed\n", channel,ret);
+		HB_LOG_ERROR("mipi_cap","hbn_vnode_getframe VSE channel  = %d,ret = %d failed\n", channel,ret);
 		return -1;
 	}
 	hb_mem_invalidate_buf_with_vaddr((uint64_t)out_img.buffer.virt_addr[0],out_img.buffer.size[0]);
@@ -630,10 +631,10 @@ int HobotMipiCapIml::getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::
 		buff_ptr->timestamp = out_img.info.timestamps;
 	}                       
 						
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_INFO("mipi_cap",
 			"capture a frame, handle: %llu, id: %d, timestamps: %f, current uptime: %f, sys_timestamps: %f, HW timestamp: %f, trig timestamp: %f,"
 			"current timestamp: %f, laps ms: %fms, exposure_time: %fms.", 
-									handle, buff_ptr->frame_id, timestamps, current_uptime_ts, sys_timestamps, hw_timestamp, tri_timestamp,
+									static_cast<unsigned long long>(handle), buff_ptr->frame_id, timestamps, current_uptime_ts, sys_timestamps, hw_timestamp, tri_timestamp,
 							current_ts, (current_ts - sys_timestamps) * 1e3, (double)exposure_time * 1e-6);
 
 	//std::cout << "getVnodeFrame--system time sec:" << tv.tv_sec << ", image time sec:" << out_img.info.tv.tv_sec
@@ -657,11 +658,11 @@ int HobotMipiCapIml::getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::
 
 void HobotMipiCapIml::multiFrameTask() {
 	if (!started_) {
-	   RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "s600 camera isn't started");
+	   HB_LOG_ERROR("mipi_cam", "s600 camera isn't started");
 	  return;
 	}
 	if (pipe_contex.empty()) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "s600 pipeline  is zero");
+		HB_LOG_ERROR("mipi_cam", "s600 pipeline  is zero");
 	  return;
 	}
 
@@ -715,7 +716,7 @@ void HobotMipiCapIml::multiFrameTask() {
 						}
 						buff_ptr->return_data_que();
 					} else {
-						RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hbn_vnode_getframe VSE channel = %d failed ,ret = %d\n", i,ret);
+						HB_LOG_ERROR("mipi_cap","hbn_vnode_getframe VSE channel = %d failed ,ret = %d\n", i,ret);
 						buff_ptr->return_empty_que();
 					}
 				}
@@ -728,11 +729,11 @@ void HobotMipiCapIml::multiFrameTask() {
 
 void HobotMipiCapIml::subMultiFrameTask() {
 	if (!started_) {
-	   RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "s600 camera isn't started");
+	   HB_LOG_ERROR("mipi_cam", "s600 camera isn't started");
 	  return;
 	}
 	if (pipe_contex.empty()) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "s600 pipeline  is zero");
+		HB_LOG_ERROR("mipi_cam", "s600 pipeline  is zero");
 	  return;
 	}
 
@@ -786,7 +787,7 @@ void HobotMipiCapIml::subMultiFrameTask() {
 						}
 						buff_ptr->return_data_que();
 					} else {
-						RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hbn_vnode_getframe VSE channel = %d failed ,ret = %d\n", pipe_contex[i].sub_stream_channel,ret);
+						HB_LOG_ERROR("mipi_cap","hbn_vnode_getframe VSE channel = %d failed ,ret = %d\n", pipe_contex[i].sub_stream_channel,ret);
 						buff_ptr->return_empty_que();
 					}
 				}
@@ -806,9 +807,9 @@ int HobotMipiCapIml::creat_camera_node(camera_config_t* camera_config,int64_t* c
 }
 
 static void print_lpwm_attr(vin_node_attr_t *vin_node_attr) {
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"lpwm_enable: %d\n", vin_node_attr->lpwm_attr.enable);
+  HB_LOG_INFO("mipi_cap","lpwm_enable: %d\n", vin_node_attr->lpwm_attr.enable);
   for (int i = 0; i < 4; ++i) {
-    RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"lpwm_index: %d, trigger_source: %d, trigger_mode: %d, period: %d, offset: %d, duty_time: %d, threshold: %d, adjust_step: %d\n",
+    HB_LOG_INFO("mipi_cap","lpwm_index: %d, trigger_source: %d, trigger_mode: %d, period: %d, offset: %d, duty_time: %d, threshold: %d, adjust_step: %d\n",
     i, vin_node_attr->lpwm_attr.lpwm_chn_attr[i].trigger_source, vin_node_attr->lpwm_attr.lpwm_chn_attr[i].trigger_mode,
     vin_node_attr->lpwm_attr.lpwm_chn_attr[i].period, vin_node_attr->lpwm_attr.lpwm_chn_attr[i].offset,
     vin_node_attr->lpwm_attr.lpwm_chn_attr[i].duty_time, vin_node_attr->lpwm_attr.lpwm_chn_attr[i].threshold,
@@ -829,7 +830,7 @@ int HobotMipiCapIml::creat_vin_node(pipe_contex_t *pipe_contex) {
 
 	if(pipe_contex->csi_config.mclk_is_not_configed){
 		//设备树中没有配置mclk：使用外部晶振
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"csi%d ignore mclk ex attr, because not config mclk.\n",
+		HB_LOG_INFO("mipi_cap","csi%d ignore mclk ex attr, because not config mclk.\n",
 			pipe_contex->csi_config.index);
 		vin_attr_ex.vin_attr_ex_mask = 0x00;
 	}else{
@@ -1093,7 +1094,7 @@ int HobotMipiCapIml::creat_vse_node(pipe_contex_t *pipe_contex) {
 			ERR_CON_EQ(ret, 0);
 			pipe_contex->sub_stream_channel = 5;		
 		} else {
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),"sub stream width = %d and height = %d is error, don't start the sub stream ",
+			HB_LOG_WARN("mipi_cap","sub stream width = %d and height = %d is error, don't start the sub stream ",
 				pipe_contex->cap_info_->sub_width, pipe_contex->cap_info_->sub_height);
 			pipe_contex->cap_info_->sub_stream_enable_ = false;
 		}
@@ -1334,7 +1335,7 @@ int HobotMipiCapIml::create_and_run_vflow(pipe_contex_t *pipe_contex) {
 	ERR_CON_EQ(ret, 0);
 	if (pipe_contex->cap_info_->stream_mode_ == 1) {
 		if ((pipe_contex->gdc_init_valid_r == 1) && (pipe_contex->gdc_init_valid == 1)) {
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "X5 start gdc rotation and cal.\n");
+			HB_LOG_WARN("mipi_cap", "X5 start gdc rotation and cal.\n");
 			ret = hbn_vflow_bind_vnode(pipe_contex->vflow_fd,
 								pipe_contex->isp_node_handle,
 								0,
@@ -1355,7 +1356,7 @@ int HobotMipiCapIml::create_and_run_vflow(pipe_contex_t *pipe_contex) {
 			ERR_CON_EQ(ret, 0);
 			pipe_contex->stream_handle = pipe_contex->gdc_node_handle;
 		} else if (pipe_contex->gdc_init_valid_r == 1) {
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "X5 start gdc rotation.\n");
+			HB_LOG_WARN("mipi_cap", "X5 start gdc rotation.\n");
 			ret = hbn_vflow_bind_vnode(pipe_contex->vflow_fd,
 								pipe_contex->isp_node_handle,
 								0,
@@ -1370,7 +1371,7 @@ int HobotMipiCapIml::create_and_run_vflow(pipe_contex_t *pipe_contex) {
 			ERR_CON_EQ(ret, 0);
 			pipe_contex->stream_handle = pipe_contex->vse_node_handle;
 		} else if (pipe_contex->gdc_init_valid == 1) {
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "X5 start gdc cal.\n");
+			HB_LOG_WARN("mipi_cap", "X5 start gdc cal.\n");
 			ret = hbn_vflow_bind_vnode(pipe_contex->vflow_fd,
 								pipe_contex->isp_node_handle,
 								0,
@@ -1396,7 +1397,7 @@ int HobotMipiCapIml::create_and_run_vflow(pipe_contex_t *pipe_contex) {
 		pipe_contex->sub_stream_handle = pipe_contex->vse_node_handle;	
 	} else {
 		if (pipe_contex->gdc_init_valid == 1) {
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "X5 start gdc rotation and cal.\n");
+			HB_LOG_WARN("mipi_cap", "X5 start gdc rotation and cal.\n");
 			ret = hbn_vflow_bind_vnode(pipe_contex->vflow_fd,
 								pipe_contex->isp_node_handle,
 								0,
@@ -1411,7 +1412,7 @@ int HobotMipiCapIml::create_and_run_vflow(pipe_contex_t *pipe_contex) {
 			ERR_CON_EQ(ret, 0);
 			pipe_contex->stream_handle = pipe_contex->vse_node_handle;
 		} else if (pipe_contex->gdc_init_valid_r == 1) {
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "X5 start gdc rotation.\n");
+			HB_LOG_WARN("mipi_cap", "X5 start gdc rotation.\n");
 			ret = hbn_vflow_bind_vnode(pipe_contex->vflow_fd,
 								pipe_contex->isp_node_handle,
 								0,
@@ -1451,7 +1452,7 @@ int HobotMipiCapIml::create_and_run_vflow(pipe_contex_t *pipe_contex) {
 // 封装AWB OTP配置函数（HBN接口方式）
 int HobotMipiCapIml::config_awb_otp(pipe_contex_t *pipe_contex) {
 	if (pipe_contex->cam_fd < 0) {
-		//RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"), "Invalid cam_fd: %ld for AWB OTP config", cam_fd);
+		//HB_LOG_ERROR("mipi_cap", "Invalid cam_fd: %ld for AWB OTP config", cam_fd);
         return -1;
 	}
 
@@ -1518,32 +1519,32 @@ int HobotMipiCapIml::config_awb_otp(pipe_contex_t *pipe_contex) {
 
     // 打印日志+调用HBN接口启用AWB OTP
 	//printf("awb otp enable\n");
-    //RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"), "AWB OTP config enable, cam_fd: %ld", pipe_contex->cam_fd);
-	RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "=> ================== all awb otp data ==================");
-	RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_golden_data[0].rg_ratio: %ld", pdata.awb_golden_data[0].rg_ratio);
-	RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_golden_data[0].bg_ratio: %ld",  pdata.awb_golden_data[0].bg_ratio);
-	RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_golden_data[1].rg_ratio: %ld",  pdata.awb_golden_data[1].rg_ratio);
-	RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_golden_data[1].bg_ratio: %ld",  pdata.awb_golden_data[1].bg_ratio);
-	RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_golden_data[2].rg_ratio: %ld",  pdata.awb_golden_data[2].rg_ratio);
-	RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_golden_data[2].bg_ratio: %ld",  pdata.awb_golden_data[2].bg_ratio);
+    //HB_LOG_ERROR("mipi_cap", "AWB OTP config enable, cam_fd: %ld", pipe_contex->cam_fd);
+	HB_LOG_WARN("mipi_cap", "=> ================== all awb otp data ==================");
+	HB_LOG_WARN("mipi_cap", "pdata.awb_golden_data[0].rg_ratio: %d", pdata.awb_golden_data[0].rg_ratio);
+	HB_LOG_WARN("mipi_cap", "pdata.awb_golden_data[0].bg_ratio: %d",  pdata.awb_golden_data[0].bg_ratio);
+	HB_LOG_WARN("mipi_cap", "pdata.awb_golden_data[1].rg_ratio: %d",  pdata.awb_golden_data[1].rg_ratio);
+	HB_LOG_WARN("mipi_cap", "pdata.awb_golden_data[1].bg_ratio: %d",  pdata.awb_golden_data[1].bg_ratio);
+	HB_LOG_WARN("mipi_cap", "pdata.awb_golden_data[2].rg_ratio: %d",  pdata.awb_golden_data[2].rg_ratio);
+	HB_LOG_WARN("mipi_cap", "pdata.awb_golden_data[2].bg_ratio: %d",  pdata.awb_golden_data[2].bg_ratio);
 
-	// RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_data[0].rg_ratio: %ld", pipe_contex->awb_otp_data->awb_data[0].rg_ratio);
-	// RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_data[0].bg_ratio: %ld",  pipe_contex->awb_otp_data->awb_data[0].bg_ratio);
-	// RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_data[1].rg_ratio: %ld",  pipe_contex->awb_otp_data->awb_data[1].rg_ratio);
-	// RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_data[1].bg_ratio: %ld",  pipe_contex->awb_otp_data->awb_data[1].bg_ratio);
-	// RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_data[2].rg_ratio: %ld",  pipe_contex->awb_otp_data->awb_data[2].rg_ratio);
-	// RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_data[2].bg_ratio: %ld",  pipe_contex->awb_otp_data->awb_data[2].bg_ratio);
+	// HB_LOG_WARN("mipi_cap", "pdata.awb_data[0].rg_ratio: %ld", pipe_contex->awb_otp_data->awb_data[0].rg_ratio);
+	// HB_LOG_WARN("mipi_cap", "pdata.awb_data[0].bg_ratio: %ld",  pipe_contex->awb_otp_data->awb_data[0].bg_ratio);
+	// HB_LOG_WARN("mipi_cap", "pdata.awb_data[1].rg_ratio: %ld",  pipe_contex->awb_otp_data->awb_data[1].rg_ratio);
+	// HB_LOG_WARN("mipi_cap", "pdata.awb_data[1].bg_ratio: %ld",  pipe_contex->awb_otp_data->awb_data[1].bg_ratio);
+	// HB_LOG_WARN("mipi_cap", "pdata.awb_data[2].rg_ratio: %ld",  pipe_contex->awb_otp_data->awb_data[2].rg_ratio);
+	// HB_LOG_WARN("mipi_cap", "pdata.awb_data[2].bg_ratio: %ld",  pipe_contex->awb_otp_data->awb_data[2].bg_ratio);
 
-	// RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_data[0].r: %ld",  pipe_contex->awb_otp_data->awb_data[0].r);
-	// RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_data[0].gr: %ld",  pipe_contex->awb_otp_data->awb_data[0].gr);
-	// RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_data[0].gb: %ld",  pipe_contex->awb_otp_data->awb_data[0].gb);
-	// RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_data[0].b: %ld",  pipe_contex->awb_otp_data->awb_data[0].b);
+	// HB_LOG_WARN("mipi_cap", "pdata.awb_data[0].r: %ld",  pipe_contex->awb_otp_data->awb_data[0].r);
+	// HB_LOG_WARN("mipi_cap", "pdata.awb_data[0].gr: %ld",  pipe_contex->awb_otp_data->awb_data[0].gr);
+	// HB_LOG_WARN("mipi_cap", "pdata.awb_data[0].gb: %ld",  pipe_contex->awb_otp_data->awb_data[0].gb);
+	// HB_LOG_WARN("mipi_cap", "pdata.awb_data[0].b: %ld",  pipe_contex->awb_otp_data->awb_data[0].b);
 
-	// RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_data[0].r: %ld",  pdata.awb_data[0].r);
-	// RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_data[0].gr: %ld",  pdata.awb_data[0].gr);
-	// RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_data[0].gb: %ld",  pdata.awb_data[0].gb);
-	// RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "pdata.awb_data[0].b: %ld",  pdata.awb_data[0].b);
-	RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "=> ================== all awb otp data ==================");
+	// HB_LOG_WARN("mipi_cap", "pdata.awb_data[0].r: %ld",  pdata.awb_data[0].r);
+	// HB_LOG_WARN("mipi_cap", "pdata.awb_data[0].gr: %ld",  pdata.awb_data[0].gr);
+	// HB_LOG_WARN("mipi_cap", "pdata.awb_data[0].gb: %ld",  pdata.awb_data[0].gb);
+	// HB_LOG_WARN("mipi_cap", "pdata.awb_data[0].b: %ld",  pdata.awb_data[0].b);
+	HB_LOG_WARN("mipi_cap", "=> ================== all awb otp data ==================");
 
     int32_t ret = hbn_camera_enable_otp(pipe_contex->cam_fd, &pdata);                    ////cam_fd由hbn_camera_create创建
 	ERR_CON_EQ(ret, 0);
@@ -1593,7 +1594,7 @@ bool HobotMipiCapIml::detectSensor(SENSOR_ID_T &sensor_info, int i2c_bus) {
   exec_cmd_ex(cmd, result, sizeof(result));
   if (strstr(result, "Error") == NULL && strstr(result, "error") == NULL) {
     // 返回结果中不带Error, 说明sensor找到了
-    RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_INFO("mipi_cam",
           "match sensor:%s\n", sensor_info.sensor_name);
     return true;
   }

@@ -42,6 +42,7 @@
 
 #include <linux/input.h>
 #include <linux/input-event-codes.h>
+#include "hobot/core/log.h"
 
 #include "event_device.hpp"
 
@@ -106,7 +107,7 @@ int event_device::readIioScales() {
   const char *kIioDir = "/sys/bus/iio/devices";
   DIR *dp = opendir(kIioDir);
   if (!dp) {
-    RCLCPP_WARN(rclcpp::get_logger("event_device"),
+    HB_LOG_WARN("event_device",
                 "opendir %s: %s, use default scales",
                 kIioDir, strerror(errno));
     return -1;
@@ -148,7 +149,7 @@ int event_device::readIioScales() {
   if (!got_gyro) {
     gyro_scale_ = kDefaultGyroScale;
   }
-  RCLCPP_INFO(rclcpp::get_logger("event_device"),
+  HB_LOG_INFO("event_device",
               "scales: accel=%.9f m/s²/LSB, gyro=%.9f rad/s/LSB "
               "(iio: accel=%s, gyro=%s)",
               accel_scale_, gyro_scale_,
@@ -216,13 +217,13 @@ int event_device::detectEventDevice(std::string &dev_path) {
         if (!fam.empty()) {
           dev_path = info.path;
           imu_dev_ = fam;
-          RCLCPP_INFO(rclcpp::get_logger("event_device"),
+          HB_LOG_INFO("event_device",
                       "use input event device %s (%s)", info.path.c_str(),
                       name.c_str());
           return 0;
         }
       }
-      RCLCPP_WARN(rclcpp::get_logger("event_device"),
+      HB_LOG_WARN("event_device",
                   "specified device %s is not a supported imu (name: %s), "
                   "try auto detect",
                   info.path.c_str(),
@@ -233,7 +234,7 @@ int event_device::detectEventDevice(std::string &dev_path) {
   // 2) 扫描 /dev/input/eventX，EVIOCGNAME 匹配设备族
   DIR *dp = opendir(kInputDevDir);
   if (!dp) {
-    RCLCPP_WARN(rclcpp::get_logger("event_device"), "opendir %s: %s",
+    HB_LOG_WARN("event_device", "opendir %s: %s",
                 kInputDevDir, strerror(errno));
     return -1;
   }
@@ -248,20 +249,20 @@ int event_device::detectEventDevice(std::string &dev_path) {
     std::string name;
     if (getEventDeviceName(p, name) && !matchImuFamily(name).empty()) {
       candidates.emplace_back(idx, p);
-      RCLCPP_INFO(rclcpp::get_logger("event_device"),
+      HB_LOG_INFO("event_device",
                   "found input event device %s (%s)", p.c_str(), name.c_str());
     }
   }
   closedir(dp);
 
   if (candidates.empty()) {
-    RCLCPP_WARN(rclcpp::get_logger("event_device"),
+    HB_LOG_WARN("event_device",
                 "no /dev/input/eventX device matched supported imu");
     return -1;
   }
   std::sort(candidates.begin(), candidates.end());
   if (candidates.size() > 1) {
-    RCLCPP_WARN(rclcpp::get_logger("event_device"),
+    HB_LOG_WARN("event_device",
                 "%zu input event devices matched, use %s",
                 candidates.size(), candidates.front().second.c_str());
   }
@@ -312,7 +313,7 @@ int event_device::init() {
   readIioScales();    // IIO scale 获取（失败不阻塞 init，用兜底值换算）
   event_fd_ = open(dev_path_.c_str(), O_RDONLY);
   if (event_fd_ < 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("event_device"), "open %s: %s",
+    HB_LOG_ERROR("event_device", "open %s: %s",
                  dev_path_.c_str(), strerror(errno));
     return -1;
   }
@@ -320,7 +321,7 @@ int event_device::init() {
   //exit_fd_ = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
   exit_fd_ = setup_signalfd();
   if (exit_fd_ < 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("event_device"), "eventfd: %s",
+    HB_LOG_ERROR("event_device", "eventfd: %s",
                  strerror(errno));
     close(event_fd_);
     event_fd_ = -1;
@@ -329,7 +330,7 @@ int event_device::init() {
   is_running_ = true;
   read_thread_ = std::make_shared<std::thread>([this] { pollThread(); });
   initialized_ = true;
-  RCLCPP_INFO(rclcpp::get_logger("event_device"),
+  HB_LOG_INFO("event_device",
               "event device %s opened", dev_path_.c_str());
   return 0;
 }
@@ -357,7 +358,7 @@ void event_device::pollThread() {
   // epoll：监听 input 设备 fd + 退出 eventfd
   ep_fd_ = epoll_create1(EPOLL_CLOEXEC);
   if (ep_fd_ < 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("event_device"), "epoll_create1: %s",
+    HB_LOG_ERROR("event_device", "epoll_create1: %s",
                  strerror(errno));
     return;
   }
@@ -371,7 +372,7 @@ void event_device::pollThread() {
     ep_ok = epoll_ctl(ep_fd_, EPOLL_CTL_ADD, exit_fd_, &epev) == 0;
   }
   if (!ep_ok) {
-    RCLCPP_ERROR(rclcpp::get_logger("event_device"), "epoll_ctl: %s",
+    HB_LOG_ERROR("event_device", "epoll_ctl: %s",
                  strerror(errno));
     close(ep_fd_);
     ep_fd_ = -1;
@@ -387,7 +388,7 @@ void event_device::pollThread() {
       if (errno == EINTR) {
         continue;    // 被无关信号打断：回查 is_running_
       }
-      RCLCPP_ERROR(rclcpp::get_logger("event_device"), "epoll_wait: %s",
+      HB_LOG_ERROR("event_device", "epoll_wait: %s",
                    strerror(errno));
       continue;
     }
@@ -420,7 +421,7 @@ void event_device::pollThread() {
           parse_errors_++;
           index = 0;
         }
-        RCLCPP_WARN(rclcpp::get_logger("event_device"),
+        HB_LOG_WARN("event_device",
                     "short read %zd/%zu, reset frame state",
                     n, sizeof(event));
         continue;
@@ -460,7 +461,7 @@ void event_device::pollThread() {
       if (index == 9) {
         index = 0;
         if (last_count >= 0 && count != last_count + 1) {
-          RCLCPP_WARN(rclcpp::get_logger("event_device"),
+          HB_LOG_WARN("event_device",
                       "imu frame gap: count %d -> %d (lost %d)",
                       last_count, count, count - last_count - 1);
         }
@@ -493,7 +494,7 @@ void event_device::pollThread() {
             if (delta_us < sync_min_delta_us) sync_min_delta_us = delta_us;
             if (delta_us > sync_max_delta_us) sync_max_delta_us = delta_us;
             if (now_ns - sync_log_ns >= 1000000000ull) {    // 每秒 1 条
-              RCLCPP_INFO(rclcpp::get_logger("event_device"),
+              HB_LOG_INFO("event_device",
                           "sync_time delta vs now: cur=%" PRId64 " us, "
                           "min=%" PRId64 " us, max=%" PRId64 " us",
                           delta_us, sync_min_delta_us, sync_max_delta_us);
@@ -520,7 +521,7 @@ void event_device::pollThread() {
 void event_device::recoverEventChannel() {
   if (recover_attempts_ >= kMaxRecoverAttempts) {
     if (recover_attempts_ == kMaxRecoverAttempts) {
-      RCLCPP_ERROR(rclcpp::get_logger("event_device"),
+      HB_LOG_ERROR("event_device",
                    "event channel stalled: no events for %dms, "
                    "%d reopen attempts failed. Sensor may be powered off "
                    "or inv_icm42688 input path stuck (IIO sysfs raw may "
@@ -533,13 +534,13 @@ void event_device::recoverEventChannel() {
     return;
   }
   recover_attempts_++;
-  RCLCPP_WARN(rclcpp::get_logger("event_device"),
+  HB_LOG_WARN("event_device",
               "no events for %dms, reopen %s (attempt %d/%d)",
               kStallTimeoutCount * kPollTimeoutMs, dev_path_.c_str(),
               recover_attempts_, kMaxRecoverAttempts);
   int new_fd = open(dev_path_.c_str(), O_RDONLY | O_NONBLOCK);
   if (new_fd < 0) {
-    RCLCPP_WARN(rclcpp::get_logger("event_device"), "reopen %s: %s",
+    HB_LOG_WARN("event_device", "reopen %s: %s",
                 dev_path_.c_str(), strerror(errno));
     return;
   }
@@ -567,7 +568,7 @@ void event_device::pushFrame(const EventFrame &frame) {
     que_.pop_front();    // 溢出丢最旧（消费端慢于生产端时保实时性）
     dropped_frames_++;
     if (dropped_frames_ % 100 == 1) {
-      RCLCPP_INFO(rclcpp::get_logger("event_device"),
+      HB_LOG_INFO("event_device",
                   "queue full(%zu), dropped oldest (total %llu)",
                   kMaxQueueSize, static_cast<unsigned long long>(dropped_frames_));
     }
@@ -642,7 +643,7 @@ int event_device::deinit() {
   }
   initialized_ = false;
   if (dropped_frames_ > 0 || parse_errors_ > 0) {
-    RCLCPP_INFO(rclcpp::get_logger("event_device"),
+    HB_LOG_INFO("event_device",
                 "deinit: dropped_frames=%llu parse_errors=%llu",
                 static_cast<unsigned long long>(dropped_frames_),
                 static_cast<unsigned long long>(parse_errors_));

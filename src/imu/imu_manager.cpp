@@ -28,6 +28,7 @@
 #include <iostream>
 #include <algorithm>
 #include <utility>
+#include "hobot/core/log.h"
 #include "imu_manager.hpp"
 #include "icm42688.hpp"
 #include "event_device.hpp"
@@ -163,7 +164,7 @@ int ImuManager::auto_detect_input_devices() {
 int ImuManager::tryInitEvent() {
     auto it = devices_map_.find(kEventSensorType);
     if (it == devices_map_.end() || it->second.empty()) {
-        RCLCPP_WARN(rclcpp::get_logger("imu_manager"),
+        HB_LOG_WARN("imu_manager",
                     "no supported imu input event device detected");
         return -1;
     }
@@ -174,7 +175,7 @@ int ImuManager::tryInitEvent() {
         event_handle_ = ev;
         return 0;
     }
-    RCLCPP_WARN(rclcpp::get_logger("imu_manager"),
+    HB_LOG_WARN("imu_manager",
                 "event device init failed");
     return -1;
 }
@@ -227,7 +228,7 @@ int ImuManager::init_sensor(std::string sensor_type) {
             if (tryInitEvent() == 0) {
                 return 0;
             }
-            RCLCPP_WARN(rclcpp::get_logger("imu_manager"),
+            HB_LOG_WARN("imu_manager",
                         "event device init failed, fallback to IIO");
         }
     }
@@ -268,7 +269,7 @@ int ImuManager::read_sensor_data(ImuData_T* data) {
         event_handle_->isStalled()) {
         auto ev = std::dynamic_pointer_cast<event_device>(imu_handle);
         if (ev && ev == event_handle_) {
-            RCLCPP_WARN(rclcpp::get_logger("imu_manager"),
+            HB_LOG_WARN("imu_manager",
                         "event channel stalled, degrade to IIO read");
             ev->deinit();
             ev.reset();

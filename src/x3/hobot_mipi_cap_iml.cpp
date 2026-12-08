@@ -31,8 +31,8 @@
 #include "x3_vio_vps.h"
 #include "x3_preparam.h"
 
-#include <rclcpp/rclcpp.hpp>
 #include <json/json.h>
+#include "hobot/core/log.h"
 
 namespace mipi_cam {
 
@@ -53,11 +53,11 @@ int HobotMipiCapIml::initEnv() {
   }
   listMipiHost(mipi_hosts, mipi_started_, mipi_stoped_);
   if (mipi_started_.size() > 0) { //暂时不能同时启动多个mipi_cam进程
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "The device has already been started\n");
+    HB_LOG_ERROR("mipi_cam", "The device has already been started\n");
     return -1;
   }
   if (mipi_stoped_.size() == 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "There are no available host.\n");
+    HB_LOG_ERROR("mipi_cam", "There are no available host.\n");
     return -1;
   }
   if (board_config_m_.size() == 0) {
@@ -79,7 +79,7 @@ int HobotMipiCapIml::initEnv() {
       sys_cmds.push_back(cmd_name);
     }
     for (const auto& sys_cmd : sys_cmds) {
-      RCLCPP_INFO(rclcpp::get_logger("mipi_cam"), "sys_cmd:%s\n",sys_cmd.c_str());
+      HB_LOG_INFO("mipi_cam", "sys_cmd:%s\n",sys_cmd.c_str());
       system(sys_cmd.data());
     }
   }
@@ -99,13 +99,13 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
   entry_index_ = cap_info_.channel_;
 
   if (cap_info_.device_mode_.compare("dual") == 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
       "X3 platform no suppot dual channle camera.\n");
     return -1;
   }
 
   if (selectSensor(cap_info_.sensor_type, entry_index_, sensor_bus_) < 0) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
       "not select  sensor!\n");
     return -1;
   }
@@ -124,7 +124,7 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
 
   ret = x3_vp_init();
   if (ret) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
       "[%s]->hb_vp_init failed, ret: %d.\n", __func__, ret);
     goto vp_err;
   }
@@ -143,26 +143,26 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
     // }
 
   if (ret) {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
       "x3_vin_init failed: %d!\n", ret);
     if (HB_ERR_VIN_SIF_INIT_FAIL == abs(ret)) {  //重复打开
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+      HB_LOG_ERROR("mipi_cam",
         "Cannot open '%s'! You may have started mipi_cam repeatedly?",
         cap_info_.sensor_type);
     }
     x3_vp_deinit();
     return -2;
   }
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"), "x3_vin_init ok!\n");
+  HB_LOG_INFO("mipi_cam", "x3_vin_init ok!\n");
   // 2. 初始化 vps，创建 group
   if (vps_enable_) {
     ret = x3_vps_init_wrap(&vps_infos_.m_vps_info[0]);
     if (ret) {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+      HB_LOG_ERROR("mipi_cam",
         "x3_vps_init failed = %d.\n", ret);
       goto vps_err;
     }
-    RCLCPP_INFO(rclcpp::get_logger("mipi_cam"), "x3_vps_init_wrap ok!\n");
+    HB_LOG_INFO("mipi_cam", "x3_vps_init_wrap ok!\n");
   }
   // 4 vin bind vps
   if (vin_enable_ && vps_enable_) {
@@ -171,14 +171,14 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
         vps_infos_.m_vps_info[0].m_vps_grp_id,
         vin_info_.vin_vps_mode);
     if (ret) {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+      HB_LOG_ERROR("mipi_cam",
         "[%s]x3_vin_bind_vps failed, %d.\n", __func__, ret);
       goto vps_bind_err;
     }
   }
   
   HB_ISP_GetSetInit();
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_INFO("mipi_cam",
     "x3 camera init success.\n");
   return ret;
 vps_bind_err:
@@ -192,14 +192,14 @@ vps_err:
 vin_err:
   x3_vp_deinit();
 vp_err:
-  RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_ERROR("mipi_cam",
     "[%s]->vp create err.\n", __func__);
   return -1;
 }
 
 int HobotMipiCapIml::deInit() {
   int i = 0;
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_INFO("mipi_cam",
     "x3_cam_deinit start.\n");
   if (vin_enable_ && vps_enable_) {
     x3_vin_unbind_vps(
@@ -227,17 +227,17 @@ int HobotMipiCapIml::start() {
       ret = x3_vps_start(
           vps_infos_.m_vps_info[i].m_vps_grp_id);
       if (ret) {
-        RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+        HB_LOG_ERROR("mipi_cam",
           "x3_vps_start failed, %d", ret);
         return -3;
       }
     }
-    RCLCPP_INFO(rclcpp::get_logger("mipi_cam"), "x3_vps_start ok!");
+    HB_LOG_INFO("mipi_cam", "x3_vps_start ok!");
   }
   if (vin_enable_) {
     ret = x3_vin_start(&vin_info_);
     if (ret) {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+      HB_LOG_ERROR("mipi_cam",
         "x3_vin_start failed, %d", ret);
       return -3003;
     }
@@ -249,29 +249,29 @@ int HobotMipiCapIml::start() {
 int HobotMipiCapIml::stop() {
   int i = 0, ret = 0;
   if (!started_) {
-     RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+     HB_LOG_ERROR("mipi_cam",
       "x3 camera isn't started");
     return -1;
   }
   started_ = false;
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"), "x3_mipi_cam_stop start.\n");
+  HB_LOG_INFO("mipi_cam", "x3_mipi_cam_stop start.\n");
   if (vin_enable_) {
     x3_vin_stop(&vin_info_);
   }
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"), "x3_mipi_cam_stop groupNum=%d.\n",
+  HB_LOG_INFO("mipi_cam", "x3_mipi_cam_stop groupNum=%d.\n",
              vps_infos_.m_group_num);
   // stop vps
   if (vps_enable_) {
     for (i = 0; i < vps_infos_.m_group_num; i++) {
       x3_vps_stop(vps_infos_.m_vps_info[i].m_vps_grp_id);
       if (ret) {
-        RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+        HB_LOG_ERROR("mipi_cam",
           "x3_vps_stop failed, %d", ret);
         return -1;
       }
     }
   }
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"), "x3_mipi_cam_stop end.\n");
+  HB_LOG_INFO("mipi_cam", "x3_mipi_cam_stop end.\n");
   return 0;
 }
 
@@ -282,7 +282,7 @@ int HobotMipiCapIml::getFrame(std::string channel, int* nVOutW, int* nVOutH,
   struct timeval select_timeout = {0};
   hb_vio_buffer_t vOut;
   if (!started_) {
-     RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+     HB_LOG_ERROR("mipi_cam",
       "x3 camera isn't started");
     return -1;
   }
@@ -299,21 +299,21 @@ int HobotMipiCapIml::getFrame(std::string channel, int* nVOutW, int* nVOutH,
       if (++nTry > 3) {
         if (ret == -268696577 || ret == -268696579 ||
             ret == -268696580) {  // group不存在或非法
-           RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+           HB_LOG_ERROR("mipi_cam",
             "Invalid groupID: %d! Please check if this group has been "
             "closed in unexpected places!",
             vps_infos_.m_vps_info[0].m_vps_grp_id);
           return -1;
         } else if (ret == -268696581 ||
                    -268696587 == ret) {  // 通道未使能或不存在
-           RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+           HB_LOG_ERROR("mipi_cam",
             "Invalid chn:%d in groupID: %d! Please check if this channel "
             "has been closed in unexpected places!",
             vps_channel_,
             vps_infos_.m_vps_info[0].m_vps_grp_id);
           return -1;
         }
-        RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+        HB_LOG_ERROR("mipi_cam",
           "[GetVpsFrame]->HB_VPS_GetChnFrame chn=%d,goupID=%d,error =%d "
           "!!!\n",
           vps_channel_,
@@ -343,7 +343,7 @@ int HobotMipiCapIml::getFrame(std::string channel, int* nVOutW, int* nVOutH,
       *len = width * height * 3 / 2;
     }
     if (bufsize < *len) {
-      RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+      HB_LOG_ERROR("mipi_cam",
         "buf size(%d) < frame size(%d)", bufsize, *len);
       return -1;
     }
@@ -424,7 +424,7 @@ int HobotMipiCapIml::parseConfig(std::string sensor_name,
   } else if(strcasecmp(sensor_name.c_str(), "sc230ai") == 0) {
     sc230ai_linear_vin_param_init(&vin_info_);  
   } else {
-    RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_ERROR("mipi_cam",
       "[%s]->sensor name not found(%s).\n", __func__, sensor_name.c_str());
     // m_oX3UsbCam.m_infos.m_vin_enable = 0;
     return -1;
@@ -451,7 +451,7 @@ int HobotMipiCapIml::parseConfig(std::string sensor_name,
   ret |= vps_chn_param_init(
       &vps_infos_.m_vps_info[0].m_vps_chn_attrs[0],
       vps_channel_, w, h, fps);
-  RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+  HB_LOG_INFO("mipi_cam",
       "[%s]-> w:h=%d:%d ,fps=%d sucess.\n", __func__, w, h, fps);
   vps_infos_.m_vps_info[0].m_vps_grp_id = pipeline_id_;
   return 0;
@@ -466,7 +466,7 @@ bool HobotMipiCapIml::checkPipelineOpened(int pipeline_idx) {
       std::string pipe_line_info =
             "pipe " + std::to_string(pipeline_idx) + " not inited";
       if (!cfg_info.compare(pipe_line_info)) {
-        RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+        HB_LOG_INFO("mipi_cam",
           "mipi camera the pipeline %d is idle.\n", pipeline_idx);
         return false;
       }
@@ -523,7 +523,7 @@ bool HobotMipiCapIml::detectSensor(SENSOR_ID_T &sensor_info, int i2c_bus) {
   exec_cmd_ex(cmd, result, sizeof(result));
   if (strstr(result, "Error") == NULL && strstr(result, "error") == NULL) {
     // 返回结果中不带Error, 说明sensor找到了
-    RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+    HB_LOG_INFO("mipi_cam",
           "match sensor:%s\n", sensor_info.sensor_name);
     return true;
   }

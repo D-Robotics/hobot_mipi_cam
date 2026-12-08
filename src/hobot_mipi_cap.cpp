@@ -23,6 +23,7 @@
 #include <string>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <unistd.h>
 #include <regex>
 #include <cmath>
@@ -43,6 +44,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <json/json.h>
+#include "hobot/core/log.h"
 #include "hobot_mipi_cap.hpp"
 
 namespace mipi_cam {
@@ -275,18 +277,18 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::get_gdc_bin(std::string gdc_bin_file
 	char *cfg_buf = NULL;
 
 	if (gdc_bin_file.empty()) {
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"gdc_bin_file is empty\n");
+		HB_LOG_INFO("mipi_cap","gdc_bin_file is empty\n");
 		return nullptr;
 	}
 	rcpputils::fs::path file_path = gdc_bin_file;
 	if (!(rcpputils::fs::exists(file_path) && rcpputils::fs::is_regular_file(file_path))) {
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"The gdc bin file %s, isn't exist or is path\n", gdc_bin_file.c_str());
+		HB_LOG_INFO("mipi_cap","The gdc bin file %s, isn't exist or is path\n", gdc_bin_file.c_str());
 		return nullptr;
 	}
 
 	FILE *fp = fopen(gdc_bin_file.c_str(), "r");
 	if (fp == NULL) {
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"The gdc bin file %s open failed\n", gdc_bin_file.c_str());
+		HB_LOG_INFO("mipi_cap","The gdc bin file %s open failed\n", gdc_bin_file.c_str());
 		return nullptr;
 	}
 	fseek(fp, 0, SEEK_END);
@@ -296,7 +298,7 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::get_gdc_bin(std::string gdc_bin_file
 	int n = fread(cfg_buf, 1, file_size, fp);
 	if (n != file_size) {
         free(cfg_buf);
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"Read file size failed\n");
+		HB_LOG_ERROR("mipi_cap","Read file size failed\n");
         fclose(fp);
         return nullptr;
 	}
@@ -309,7 +311,7 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::get_gdc_bin(std::string gdc_bin_file
 	ret = hb_mem_alloc_com_buf(file_size, alloc_flags, bin_buf);
 	if (ret != 0 || bin_buf->virt_addr == NULL) {
         free(cfg_buf);
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hb_mem_alloc_com_buf for bin failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","hb_mem_alloc_com_buf for bin failed, ret = %d\n", ret);
 		return nullptr;
 	}
 
@@ -317,7 +319,7 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::get_gdc_bin(std::string gdc_bin_file
 	ret = hb_mem_flush_buf(bin_buf->fd, offset, file_size);
 	if (ret != 0 || bin_buf->virt_addr == NULL) {
         free(cfg_buf);
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hb_mem_flush_buf for bin failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","hb_mem_flush_buf for bin failed, ret = %d\n", ret);
 		return nullptr;
 	}
 	auto bin_buf_ptr = std::make_shared<GdcBinBuf_ST>();
@@ -418,7 +420,8 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCap::gen_gdc_bin_stereo(int 
 	Kr.at<double>(1, 1) *= gdc_height_scale;
 	Kr.at<double>(1, 2) *= gdc_height_scale;
 
-	RCLCPP_INFO_STREAM(rclcpp::get_logger("mipi_cap"),"===stetreo calibration===" 
+	{ std::ostringstream dump;
+		dump << "===stetreo calibration==="
 		<< "\ngdc_width_scale : " << gdc_width_scale
 		<< "\ngdc_height_scale : " << gdc_height_scale
 		<< "\nKl : \n" << Kl
@@ -428,13 +431,16 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCap::gen_gdc_bin_stereo(int 
 		<< "\nR_rl : \n" << R_rl
 		<< "\nt_rl : \n" << t_rl
 		<< "\n===================="
-	);
+		;
+		HB_LOG_INFO("mipi_cap", "%s", dump.str().c_str()); }
 
 	cv::Mat rvec;
 
 	cv::Rodrigues(R_rl, rvec);
 
-	RCLCPP_INFO_STREAM(rclcpp::get_logger("mipi_cap"),"===stetreo rvec==="  << rvec);
+	{ std::ostringstream dump;
+	  dump << "===stetreo rvec===" << rvec;
+	  HB_LOG_INFO("mipi_cap", "%s", dump.str().c_str()); }
 
 	double target_hfov = cal_alpha;
 	double balance = 0.0;
@@ -455,10 +461,10 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCap::gen_gdc_bin_stereo(int 
 				 cv::Size(out_gdc_width, out_gdc_height),
 				 balance, fov_scale, hfov_l, hfov_r);
 		}
-		RCLCPP_WARN_STREAM(rclcpp::get_logger("mipi_cap"), "best fov scale: " << fov_scale);
-		RCLCPP_WARN_STREAM(rclcpp::get_logger("mipi_cap"), "final_balance: " << balance);
-		RCLCPP_WARN_STREAM(rclcpp::get_logger("mipi_cap"), "hfov_l: " << hfov_l);
-		RCLCPP_WARN_STREAM(rclcpp::get_logger("mipi_cap"), "target_hfov: " << target_hfov);
+		HB_LOG_WARN("mipi_cap", "best fov scale: %g", fov_scale);
+		HB_LOG_WARN("mipi_cap", "final_balance: %g", balance);
+		HB_LOG_WARN("mipi_cap", "hfov_l: %g", hfov_l);
+		HB_LOG_WARN("mipi_cap", "target_hfov: %g", target_hfov);
 		cv::fisheye::stereoRectify(Kl, Dl, Kr, Dr, cv::Size(in_gdc_width, in_gdc_height), R_rl, t_rl, Rl, Rr, Pl, Pr, Q, cv::CALIB_ZERO_DISPARITY, cv::Size(out_gdc_width, out_gdc_height), 0.0, fov_scale);
 		cv::fisheye::initUndistortRectifyMap(Kl, Dl, Rl, Pl, cv::Size(out_gdc_width, out_gdc_height), CV_32FC1, undistmap1l, undistmap2l);
 		cv::fisheye::initUndistortRectifyMap(Kr, Dr, Rr, Pr, cv::Size(out_gdc_width, out_gdc_height), CV_32FC1, undistmap1r, undistmap2r);
@@ -471,12 +477,12 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCap::gen_gdc_bin_stereo(int 
     		hfov_l, hfov_r);
 		if (alpha <= 0) {
 			alpha = 0;
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "Use default alpha=0.0 (target FOV invalid)");
+			HB_LOG_WARN("mipi_cap", "Use default alpha=0.0 (target FOV invalid)");
 		} else {
-			// RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),
+			// HB_LOG_ERROR("mipi_cap",
         	// 	"Auto compute alpha: %f\n , Left actual FOV: %f\n, Right actual FOV: %f\n ", alpha, actual_hfov_l, actual_hfov_r);
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"), "Auto compute alpha: %f", alpha);
-			RCLCPP_WARN_STREAM(rclcpp::get_logger("mipi_cap"), "hfov_l: " << hfov_l);
+			HB_LOG_WARN("mipi_cap", "Auto compute alpha: %f", alpha);
+			HB_LOG_WARN("mipi_cap", "hfov_l: %g", hfov_l);
 		}
 		cv::stereoRectify(Kl, Dl, Kr, Dr, cv::Size(in_gdc_width, in_gdc_height), R_rl, t_rl, Rl, Rr, Pl, Pr, Q, cv::CALIB_ZERO_DISPARITY, alpha ,cv::Size(out_gdc_width, out_gdc_height));
 		cv::initUndistortRectifyMap(Kl, Dl, Rl, Pl, cv::Size(out_gdc_width, out_gdc_height), CV_32FC1, undistmap1l, undistmap2l);
@@ -527,13 +533,15 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCap::gen_gdc_bin_stereo(int 
 			break;
     }
 
-	RCLCPP_INFO_STREAM(rclcpp::get_logger("mipi_cap"),"===Corrected parameters===" 
+	{ std::ostringstream dump;
+		dump << "===Corrected parameters==="
 		<< "\nRl : \n" << Rl
 		<< "\nRr : \n" << Rr
 		<< "\nPl : \n" << Pl
 		<< "\nPr : \n" << Pr
 		<< "\n===================="
-	);
+		;
+		HB_LOG_INFO("mipi_cap", "%s", dump.str().c_str()); }
 
 	param_t gdc_param;
 	memset(&gdc_param, 0, sizeof(param_t));
@@ -643,10 +651,10 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCap::gen_gdc_bin_stereo(int 
 	int offset = 0;
 	auto ret = gen_gdc_cfg(&gdc_param, &wnds, 1, (void**)&bin_buf_ptr, &bin_buf_size);
 	if (ret != 0 || bin_buf_ptr == nullptr) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"gen_gdc_cfg failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","gen_gdc_cfg failed, ret = %d\n", ret);
 		return gdc_bin_buf;
 	}
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"left_camera_gdc bin_buf_size = %d\n", bin_buf_size);
+	HB_LOG_INFO("mipi_cap","left_camera_gdc bin_buf_size = %zu\n", static_cast<size_t>(bin_buf_size));
 	if (save_gdc_bin) {
 		std::ofstream outfile_;
 		if (!outfile_.is_open()) {
@@ -664,14 +672,14 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCap::gen_gdc_bin_stereo(int 
 	ret = hb_mem_alloc_com_buf(bin_buf_size, alloc_flags, bin_buf);
 	if (ret != 0 || bin_buf->virt_addr == NULL) {
         free_gdc_cfg(bin_buf_ptr);
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hb_mem_alloc_com_buf for bin failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","hb_mem_alloc_com_buf for bin failed, ret = %d\n", ret);
 		return gdc_bin_buf;
 	}
 	memcpy(bin_buf->virt_addr, bin_buf_ptr, bin_buf_size);
 	ret = hb_mem_flush_buf(bin_buf->fd, offset, bin_buf_size);
 	if (ret != 0 || bin_buf->virt_addr == NULL) {
         free_gdc_cfg(bin_buf_ptr);
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hb_mem_flush_buf for bin failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","hb_mem_flush_buf for bin failed, ret = %d\n", ret);
 		return gdc_bin_buf;
 	}
 	free_gdc_cfg(bin_buf_ptr);
@@ -734,10 +742,10 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCap::gen_gdc_bin_stereo(int 
 	bin_buf_ptr = nullptr;
 	ret = gen_gdc_cfg(&gdc_param, &wnds, 1, (void**)&bin_buf_ptr, &bin_buf_size);
 	if (ret != 0 || bin_buf_ptr == nullptr) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"gen_gdc_cfg failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","gen_gdc_cfg failed, ret = %d\n", ret);
 		return gdc_bin_buf;
 	}
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),"right_camera_gdc bin_buf_size = %d\n", bin_buf_size);
+	HB_LOG_INFO("mipi_cap","right_camera_gdc bin_buf_size = %zu\n", static_cast<size_t>(bin_buf_size));
 	if (save_gdc_bin) {
 		std::ofstream outfile_;
 		if (!outfile_.is_open()) {
@@ -755,7 +763,7 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCap::gen_gdc_bin_stereo(int 
 	ret = hb_mem_alloc_com_buf(bin_buf_size, alloc_flags, bin_buf);
 	if (ret != 0 || bin_buf->virt_addr == NULL) {
         free_gdc_cfg(bin_buf_ptr);
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),"hb_mem_alloc_com_buf for bin failed, ret = %d\n", ret);
+		HB_LOG_INFO("mipi_cam","hb_mem_alloc_com_buf for bin failed, ret = %d\n", ret);
 		return gdc_bin_buf;
 	}
 
@@ -763,7 +771,7 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCap::gen_gdc_bin_stereo(int 
 	ret = hb_mem_flush_buf(bin_buf->fd, offset, bin_buf_size);
 	if (ret != 0 || bin_buf->virt_addr == NULL) {
         free_gdc_cfg(bin_buf_ptr);
-		RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),"hb_mem_flush_buf for bin failed, ret = %d\n", ret);
+		HB_LOG_INFO("mipi_cam","hb_mem_flush_buf for bin failed, ret = %d\n", ret);
 		return gdc_bin_buf;
 	}
 	free_gdc_cfg(bin_buf_ptr);
@@ -880,7 +888,8 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCap::gen_gdc_bin_stereo(int 
 #endif
 
 
-	RCLCPP_INFO_STREAM(rclcpp::get_logger("mipi_cap"),"===Corrected stetreo calibration ===" 
+	{ std::ostringstream dump;
+		dump << "===Corrected stetreo calibration ==="
 		<< "\nKl : \n" << Kl 
 		<< "\nDl : \n" << Dl 
 		<< "\nKr : \n" << Kr
@@ -891,14 +900,15 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCap::gen_gdc_bin_stereo(int 
 		<< "\ngdc_width_scale, gdc_height_scale : " << gdc_width_scale << ", " << gdc_height_scale
 		<< "\nrectify [f, cx, cy, baseline]: " << "[" << camera_fx << ", " << camera_cx << ", " << camera_cy << ", " << base_line << "]"
 		<< "\n===================="
-	);
+		;
+		HB_LOG_INFO("mipi_cap", "%s", dump.str().c_str()); }
 
 	return gdc_bin_buf;
 }
 
 std::pair<double, double> HobotMipiCap::calculatePinholeFOV(const cv::Mat& K_rect, int width, int hight) {
 	if (K_rect.type() != CV_64F || K_rect.rows != 3 || K_rect.cols != 3) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"), "Invalid Camera matrix!");
+		HB_LOG_ERROR("mipi_cap", "Invalid Camera matrix!");
 		return {0.0, 0.0};
 	}
 	double fx = K_rect.at<double>(0, 0);
@@ -953,7 +963,7 @@ double HobotMipiCap::computeStereoAlphaFromFOV(
     double fov_min = std::max(fov_l0, fov_r0); // 双目最小FOV（取较大值）
     double fov_max = std::min(fov_l1, fov_r1); // 双目最大FOV（取较小值）
     if (target_hfov < fov_min - 1e-3 || target_hfov > fov_max + 1e-3) {
-        RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+        HB_LOG_WARN("mipi_cap",
             "Target FOV %.2f° out of valid range [%.2f°, %.2f°]",
             target_hfov, fov_min, fov_max);
         actual_hfov_l = actual_hfov_r = 0.0;
@@ -1081,7 +1091,7 @@ bool HobotMipiCap::computeFisheyeStereoParamsFromFOV(
 
 	if (target_hfov <= 0.0 || in_size.area() <= 0 || out_size.area() <= 0)
 	{
-		RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+		HB_LOG_WARN("mipi_cap",
 						"Invalid params: target_hfov=%.1f, in=%dx%d, out=%dx%d",
 						target_hfov, in_size.width, in_size.height, out_size.width, out_size.height);
 		return false;
@@ -1116,7 +1126,7 @@ bool HobotMipiCap::computeFisheyeStereoParamsFromFOV(
 
 		if (diff < tol)
 		{
-			RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+			HB_LOG_INFO("mipi_cap",
 							"Converged at iter %d: fov_scale=%.6f, HFOV=[%.2f°, %.2f°], target=%.2f°",
 							i, out_fov_scale, hl, hr, target_hfov);
 			return true;
@@ -1132,7 +1142,7 @@ bool HobotMipiCap::computeFisheyeStereoParamsFromFOV(
 			break;
 	}
 
-	RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_WARN("mipi_cap",
 					"Not fully converged: fov_scale=%.6f, HFOV=[%.2f°, %.2f°], target=%.2f°, diff=%.2f°",
 					out_fov_scale, actual_hfov_l, actual_hfov_r, target_hfov, best_diff);
 	return false;
@@ -1204,7 +1214,8 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin(int in_width, int in_hei
 	K.at<double>(1, 2) *= gdc_height_scale;	
 
 
-	RCLCPP_INFO_STREAM(rclcpp::get_logger("mipi_cap"),"===stetreo calibration===" 
+	{ std::ostringstream dump;
+		dump << "===stetreo calibration==="
 		<< "\ngdc_width_scale : " << gdc_width_scale
 		<< "\ngdc_height_scale : " << gdc_height_scale
 		<< "\nK : \n" << K
@@ -1212,7 +1223,8 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin(int in_width, int in_hei
 		<< "\nR : \n" << R
 		<< "\nT : \n" << T
 		<< "\n===================="
-	);
+		;
+		HB_LOG_INFO("mipi_cap", "%s", dump.str().c_str()); }
 
     param_t gdc_param;
 	memset(&gdc_param, 0, sizeof(param_t));
@@ -1392,7 +1404,7 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin(int in_width, int in_hei
 
 	auto ret = gen_gdc_cfg(&gdc_param, &wnds, 1, (void**)&bin_buf_ptr, &bin_buf_size);
 	if (ret != 0 || bin_buf_ptr == nullptr) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"gen_gdc_cfg failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","gen_gdc_cfg failed, ret = %d\n", ret);
 		return nullptr;
 	}
 
@@ -1403,14 +1415,14 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin(int in_width, int in_hei
 	ret = hb_mem_alloc_com_buf(bin_buf_size, alloc_flags, bin_buf);
 	if (ret != 0 || bin_buf->virt_addr == NULL) {
         free_gdc_cfg(bin_buf_ptr);
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hb_mem_alloc_com_buf for bin failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","hb_mem_alloc_com_buf for bin failed, ret = %d\n", ret);
 		return nullptr;
 	}
 	memcpy(bin_buf->virt_addr, bin_buf_ptr, bin_buf_size);
 	ret = hb_mem_flush_buf(bin_buf->fd, offset, bin_buf_size);
 	if (ret != 0 || bin_buf->virt_addr == NULL) {
         free_gdc_cfg(bin_buf_ptr);
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hb_mem_flush_buf for bin failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","hb_mem_flush_buf for bin failed, ret = %d\n", ret);
 		return nullptr;
 	}
 	free_gdc_cfg(bin_buf_ptr);
@@ -1505,13 +1517,15 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin_mono_fisheye(int in_widt
 	K.at<double>(1, 1) *= gdc_height_scale;
 	K.at<double>(1, 2) *= gdc_height_scale;
 
-	RCLCPP_INFO_STREAM(rclcpp::get_logger("mipi_cap"),"===mono fisheye calibration==="
+	{ std::ostringstream dump;
+		dump << "===mono fisheye calibration==="
 		<< "\ngdc_width_scale : " << gdc_width_scale
 		<< "\ngdc_height_scale : " << gdc_height_scale
 		<< "\nK : \n" << K
 		<< "\nD : \n" << D
 		<< "\n===================="
-	);
+		;
+		HB_LOG_INFO("mipi_cap", "%s", dump.str().c_str()); }
 
 	// 按指定水平FOV(度)构造矫正后新相机矩阵并生成鱼眼映射
 	auto build_map = [&](double hfov_deg, cv::Mat &map1, cv::Mat &map2) -> cv::Mat {
@@ -1555,7 +1569,7 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin_mono_fisheye(int in_widt
 		used_hfov = target_hfov;
 		int invalid = count_invalid(undistmap1, undistmap2);
 		if (invalid > 0) {
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+			HB_LOG_WARN("mipi_cap",
 					">>> gen_gdc_bin_mono_fisheye: target_hfov=%.1f deg has %d out-of-range map points (may sample masked region)",
 					target_hfov, invalid);
 		}
@@ -1584,12 +1598,12 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin_mono_fisheye(int in_widt
 			}
 		}
 		if (!found) {
-			RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),
+			HB_LOG_WARN("mipi_cap",
 					">>> gen_gdc_bin_mono_fisheye: no fully valid FOV found, fallback hfov=%.1f deg, invalid=%d",
 					used_hfov, best_invalid);
 		}
 	}
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+	HB_LOG_INFO("mipi_cap",
 			">>> gen_gdc_bin_mono_fisheye: in=%dx%d, out=%dx%d, used_hfov=%.1f deg, new_fx=%.2f",
 			in_width, in_height, out_gdc_width, out_gdc_height, used_hfov, new_K.at<double>(0, 0));
 
@@ -1717,7 +1731,7 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin_mono_fisheye(int in_widt
 
 	auto ret = gen_gdc_cfg(&gdc_param, &wnds, 1, (void**)&bin_buf_ptr, &bin_buf_size);
 	if (ret != 0 || bin_buf_ptr == nullptr) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"gen_gdc_cfg failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","gen_gdc_cfg failed, ret = %d\n", ret);
 		return nullptr;
 	}
 
@@ -1728,14 +1742,14 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin_mono_fisheye(int in_widt
 	ret = hb_mem_alloc_com_buf(bin_buf_size, alloc_flags, bin_buf);
 	if (ret != 0 || bin_buf->virt_addr == NULL) {
         free_gdc_cfg(bin_buf_ptr);
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hb_mem_alloc_com_buf for bin failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","hb_mem_alloc_com_buf for bin failed, ret = %d\n", ret);
 		return nullptr;
 	}
 	memcpy(bin_buf->virt_addr, bin_buf_ptr, bin_buf_size);
 	ret = hb_mem_flush_buf(bin_buf->fd, offset, bin_buf_size);
 	if (ret != 0 || bin_buf->virt_addr == NULL) {
         free_gdc_cfg(bin_buf_ptr);
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hb_mem_flush_buf for bin failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","hb_mem_flush_buf for bin failed, ret = %d\n", ret);
 		return nullptr;
 	}
 	free_gdc_cfg(bin_buf_ptr);
@@ -1796,7 +1810,10 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin_rotation(int gdc_width, 
 	} else {
 		return nullptr;
 	}
-	RCLCPP_INFO_STREAM(rclcpp::get_logger("mipi_cap"), "gen_gdc_bin_rotation---gdc_width:"<<gdc_width<<",gdc_height:"<<gdc_height<<",out_width:"<<out_width<<",out_height:"<<out_height<<",rotation:"<<rotation<<std::endl);
+	HB_LOG_INFO("mipi_cap",
+	              "gen_gdc_bin_rotation---gdc_width:%d,gdc_height:%d,"
+	              "out_width:%d,out_height:%d,rotation:%g\n",
+	              gdc_width, gdc_height, out_width, out_height, rotation);
     param_t gdc_param;
 	memset(&gdc_param, 0, sizeof(param_t));
 	gdc_param.format = FMT_SEMIPLANAR_420;
@@ -1844,7 +1861,7 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin_rotation(int gdc_width, 
 
 	auto ret = gen_gdc_cfg(&gdc_param, &wnds, 1, (void**)&bin_buf_ptr, &bin_buf_size);
 	if (ret != 0 || bin_buf_ptr == nullptr) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"gen_gdc_cfg failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","gen_gdc_cfg failed, ret = %d\n", ret);
 		return nullptr;
 	}
 
@@ -1855,14 +1872,14 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin_rotation(int gdc_width, 
 	ret = hb_mem_alloc_com_buf(bin_buf_size, alloc_flags, bin_buf);
 	if (ret != 0 || bin_buf->virt_addr == NULL) {
         free_gdc_cfg(bin_buf_ptr);
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hb_mem_alloc_com_buf for bin failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","hb_mem_alloc_com_buf for bin failed, ret = %d\n", ret);
 		return nullptr;
 	}
 	memcpy(bin_buf->virt_addr, bin_buf_ptr, bin_buf_size);
 	ret = hb_mem_flush_buf(bin_buf->fd, offset, bin_buf_size);
 	if (ret != 0 || bin_buf->virt_addr == NULL) {
         free_gdc_cfg(bin_buf_ptr);
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hb_mem_flush_buf for bin failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","hb_mem_flush_buf for bin failed, ret = %d\n", ret);
 		return nullptr;
 	}
 	free_gdc_cfg(bin_buf_ptr);
@@ -1881,7 +1898,7 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin_json(std::string file) {
 	
 	auto ret = hbn_gen_gdc_bin_json(file.c_str(), NULL, (void**)&bin_buf_ptr, &bin_buf_size);
 	if (ret != 0|| bin_buf_ptr == nullptr) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hbn_gen_gdc_bin_json failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","hbn_gen_gdc_bin_json failed, ret = %d\n", ret);
 		return nullptr;
 	}
 
@@ -1892,14 +1909,14 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin_json(std::string file) {
 	ret = hb_mem_alloc_com_buf(bin_buf_size, alloc_flags, bin_buf);
 	if (ret != 0 || bin_buf->virt_addr == NULL) {
         free_gdc_cfg(bin_buf_ptr);
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hb_mem_alloc_com_buf for bin failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","hb_mem_alloc_com_buf for bin failed, ret = %d\n", ret);
 		return nullptr;
 	}
 	memcpy(bin_buf->virt_addr, bin_buf_ptr, bin_buf_size);
 	ret = hb_mem_flush_buf(bin_buf->fd, offset, bin_buf_size);
 	if (ret != 0 || bin_buf->virt_addr == NULL) {
         free_gdc_cfg(bin_buf_ptr);
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cap"),"hb_mem_flush_buf for bin failed, ret = %d\n", ret);
+		HB_LOG_ERROR("mipi_cap","hb_mem_flush_buf for bin failed, ret = %d\n", ret);
 		return nullptr;
 	}
 	free_gdc_cfg(bin_buf_ptr);

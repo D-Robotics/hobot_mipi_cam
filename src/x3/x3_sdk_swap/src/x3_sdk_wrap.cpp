@@ -30,41 +30,41 @@
 #include "x3_vio_vps.h"
 #include "x3_vio_vp.h"
 #include "x3_sdk_wrap.h"
-#include <rclcpp/rclcpp.hpp>
+#include "hobot/core/log.h"
 
 // 打印 vin isp vpu venc等模块的调试信息
 void print_debug_infos(void)
 {
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+	HB_LOG_INFO("mipi_cam",
 	  "========================= SIF ==========================\n");
 	system("cat /sys/devices/platform/soc/a4001000.sif/cfg_info");
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+	HB_LOG_INFO("mipi_cam",
 	  "========================= ISP ==========================\n");
 	system("cat /sys/devices/platform/soc/b3000000.isp/isp_status");
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+	HB_LOG_INFO("mipi_cam",
 	  "========================= IPU PIPE enable ==============\n");
 	system("cat /sys/devices/platform/soc/a4040000.ipu/info/enabled_pipeline");
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+	HB_LOG_INFO("mipi_cam",
 	  "========================= IPU PIPE config ==============\n");
 	system("cat /sys/devices/platform/soc/a4040000.ipu/info/pipeline0_info");
 	system("cat /sys/devices/platform/soc/a4040000.ipu/info/pipeline1_info");
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+	HB_LOG_INFO("mipi_cam",
 	  "========================= VENC =========================\n");
 	system("cat /sys/kernel/debug/vpu/venc");
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+	HB_LOG_INFO("mipi_cam",
 	  "========================= VDEC =========================\n");
 	system("cat /sys/kernel/debug/vpu/vdec");
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+	HB_LOG_INFO("mipi_cam",
 	  "========================= JENC =========================\n");
 	system("cat /sys/kernel/debug/jpu/jenc");
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+	HB_LOG_INFO("mipi_cam",
 	  "========================= IAR ==========================\n");
 	system("cat /sys/kernel/debug/iar");
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+	HB_LOG_INFO("mipi_cam",
 	  "========================= ION ==========================\n");
 	system("cat /sys/kernel/debug/ion/heaps/carveout");
 	system("cat /sys/kernel/debug/ion/heaps/ion_cma");
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+	HB_LOG_INFO("mipi_cam",
 	  "========================= END ===========================\n");
 }
 
@@ -92,7 +92,7 @@ int x3_vps_init_wrap(x3_vps_info_t *vps_info)
 		if (vps_info->m_vps_chn_attrs[i].m_chn_enable) {
 			ret = x3_vps_chn_init(vps_info->m_vps_grp_id, vps_info->m_vps_chn_attrs[i].m_chn_id,
 				&vps_info->m_vps_chn_attrs[i].m_chn_attr);
-			RCLCPP_INFO(rclcpp::get_logger("mipi_cam"),
+			HB_LOG_INFO("mipi_cam",
 			    "[%s]->vps chn%d/%d init ret=%d.\n",
 				__func__, vps_info->m_vps_chn_attrs[i].m_chn_id, vps_info->m_chn_num,ret);
 			if (ret) {
