@@ -84,7 +84,7 @@ static const ImuFamilySpec kImuFamilies[] = {
     // X5：InvenSense inv-mpu-iio 驱动，单 IIO 设备 icm43600（accel/gyro 同设备），
     // scale 为满量程，默认 ±4g/±2000dps（X5 实测 2026-11-30）；驱动 probe 强制
     // 800Hz 开流，速率属性是 in_accel_rate / in_anglvel_rate
-    {"icm42607", "icm43600", true, 4, 2000, "rate"},
+    {"icm42607", "icm42607", true, 4, 2000, "rate"},
     // {"icm42708", ...},  // 后续扩展：驱动就绪后放开即可
 };
 

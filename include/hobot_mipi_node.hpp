@@ -139,6 +139,9 @@ class MipiCamNode : public rclcpp::Node {
   std::string imu_type_;
   // IMU 采样率（Hz），参数 imu_sample_rate；0 = 沿用驱动默认（X5 为 800Hz）
   int imu_sample_rate_ = imu_sensor::event_device::kDefaultSampleRateHz;
+  // I2C 兜底后端总线/地址（参数 imu_i2c_bus / imu_i2c_addr；-1 = 自动扫）
+  int imu_i2c_bus_ = -1;
+  int imu_i2c_addr_ = -1;
   rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr pub_imu_;
   std::shared_ptr<imu_sensor::ImuManager> imu_manager_;
   std::vector<std::shared_ptr<std::thread>> imu_timer_;

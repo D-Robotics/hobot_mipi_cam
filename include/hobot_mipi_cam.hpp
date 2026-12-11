@@ -21,6 +21,7 @@
 #include <vector>
 #include <sstream>
 #include <memory>
+#include <functional>
 
 #include "hobot_mipi_comm.hpp"
 #include "hobot_mipi_cap.hpp"
@@ -78,6 +79,14 @@ class MipiCam
                                      sensor_msgs::msg::CameraInfo &cam_info_r, const std::string &file_path) = 0;
 
   virtual bool isCapturing() = 0;
+
+  // 注册主码流帧时间戳钩子（camera-IMU 时间同步用）：
+  // S100 实现里每帧主码流（双目取左目，即 pipe 0）采集完成时以该帧的
+  // VideoBuffer::timestamp（与发布图像 header.stamp 同值同域）调用 hook。
+  // 其他平台默认 no-op。须在 start() 之后注册（采集线程已在运行）。
+  virtual void setFrameTsHook(std::function<void(uint64_t /*frame_ts_ns*/)> hook) {
+    (void)hook;
+  }
 };
 
 }  // namespace mipi_cam

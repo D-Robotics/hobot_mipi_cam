@@ -22,6 +22,8 @@
 #include <queue>
 #include <thread>
 #include <mutex>
+#include <functional>
+#include <cstdint>
 #if defined(PLATFORM_S100) || defined(PLATFORM_S600)
 #include "hb_gdc_cfg.h"
 #include "gdc_cfg.h"
@@ -76,6 +78,13 @@ class HobotMipiCap {
   // 如果有 vps ，就 输出vps 的分层数据 channel--"single":单sensor，"sub_single":单sensor的子码流， "left": 双目的左sensor，"right":双目的右sensor，"combine"：左右sensor拼合的图像。
   // "sub_left": 双目的左sensor的子码流，"sub_right":双目的右sensor的子码流，"sub_combine"：左右sensor的子码流拼合的图像。
   virtual std::shared_ptr<VideoBuffer> getFrame(std::string channel) = 0;
+
+  // 注册主码流帧时间戳钩子（camera-IMU 时间同步用）。默认 no-op，
+  // S100 的 HobotMipiCapIml 覆写：主码流（双目取左目/pipe 0）每帧以
+  // VideoBuffer::timestamp 调用。须在 start() 之后注册。
+  virtual void setFrameTsHook(std::function<void(uint64_t /*frame_ts_ns*/)> hook) {
+    (void)hook;
+  }
 
 
   // 获取cap的info信息；

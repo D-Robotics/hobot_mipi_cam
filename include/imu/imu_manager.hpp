@@ -23,6 +23,7 @@
 
 #include "imu_base.hpp"
 #include "event_device.hpp"
+#include "i2c_fifo_device.hpp"
 
 #include "hobot_mipi_calibration.hpp"
 
@@ -40,9 +41,21 @@ class ImuManager {
   void release_sensor();
 
   /// 配置 IMU 采样率（Hz），须在 init_sensor() 前调用；0 = 沿用驱动默认。
-  /// 只对 event 通路生效（转给 event_device::set_sample_rate）；IIO 兜底通路
-  /// 沿用 icm42688.cpp 自身的 ODR 设置。
+  /// event 通路转给 event_device；I2C 兜底通路作为 ODR（模型不支持时降 200）。
   void set_sample_rate(int hz) { sample_rate_hz_ = hz; }
+
+  /// 配置 I2C 兜底后端（bus/addr/odr/主码流帧周期），须在 init_sensor() 前调用
+  void set_i2c_config(const I2cImuConfig &cfg) { i2c_cfg_ = cfg; }
+
+  /// 喂 master（相机帧）时间戳给 I2C 后端的时间戳跟踪器；其他后端为 no-op。
+  /// 由采集层帧钩子（主码流/左目）每帧调用。
+  void update_master_timestamp_ns(uint64_t ts);
+
+  /// 当前实际使用的后端名："event" / iio 族名 / "i2c:<model>"；未初始化为空
+  const std::string &imu_backend_name() const { return backend_name_; }
+
+  /// 当前是否运行在 I2C 兜底后端（用于决定是否注册帧时间戳钩子）
+  bool isI2cBackend() const;
 
   std::shared_ptr<imu_base> createImuDevice(const std::string &dev_name);
 
@@ -59,16 +72,26 @@ private:
   int tryInitEvent();
   // event 通道卡死后的 IIO 原方式兜底（read_sensor_data 降级路径调用）
   void init_iio_fallback();
+  // I2C FIFO 轮询兜底：内核驱动未注册（无 event/IIO 节点）或 imu_type="i2c" 强制
+  int tryInitI2c();
 
   //std::map<std::string,std::string> devices_map_;
   std::map<std::string,std::vector<DeviceInfo_T>> devices_map_;
   std::shared_ptr<imu_base> imu_handle;
   // event 路径的实例（降级判断用；非 event 路径为空）
   std::shared_ptr<event_device> event_handle_;
+  // I2C 路径的实例（master 时间戳转发用；非 I2C 路径为空）
+  std::shared_ptr<i2c_fifo_device> i2c_handle_;
   bool degraded_to_iio_ = false;
 
   // event 通路的目标采样率（Hz），init_sensor 时转给 event_device
   int sample_rate_hz_ = event_device::kDefaultSampleRateHz;
+
+  // I2C 兜底后端配置（set_i2c_config / init_sensor 前生效）
+  I2cImuConfig i2c_cfg_;
+
+  // 当前后端名（日志可观察自动检测优先级）
+  std::string backend_name_;
 
   Imu_params imu_calib_params_;
   bool has_valid_calibration_ = false;

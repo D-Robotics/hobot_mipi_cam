@@ -128,7 +128,8 @@ MipiCamNode::MipiCamNode(const rclcpp::NodeOptions& node_options)
   this->get_parameter<int>("link_port", nodePare_->link_port_);
   this->get_parameter<std::string>("gsml_cfg_file", nodePare_->gsml_cfg_file_);
   this->get_parameter<std::string>("imu_type", imu_type_);
-  // IMU 采样率（Hz）：event 通路 init 时写入 IMU 驱动的速率属性，0 = 沿用驱动默认
+  // IMU 采样率（Hz）：event 通路 init 时写入 IMU 驱动的速率属性，0 = 沿用驱动默认；
+  // I2C 兜底通路复用为 ODR（模型不支持时后端降 200 并 WARN）
   imu_sample_rate_ = this->declare_parameter<int>("imu_sample_rate", imu_sample_rate_);
   if (imu_sample_rate_ < 0) {
     RCLCPP_WARN(this->get_logger(),
@@ -136,6 +137,10 @@ MipiCamNode::MipiCamNode(const rclcpp::NodeOptions& node_options)
                 imu_sample_rate_);
     imu_sample_rate_ = 0;
   }
+  // I2C 兜底总线/地址：-1 = 自动扫（bus 0..6 × addr 0x68/0x69，
+  // 有内核驱动绑定的地址会跳过）
+  imu_i2c_bus_ = this->declare_parameter<int>("imu_i2c_bus", imu_i2c_bus_);
+  imu_i2c_addr_ = this->declare_parameter<int>("imu_i2c_addr", imu_i2c_addr_);
   this->get_parameter<double>("cal_alpha", nodePare_->cal_alpha_);
   this->get_parameter<int>("stream_mode", nodePare_->stream_mode_);
   this->get_parameter<bool>("sub_stream_enable", nodePare_->sub_stream_enable_);
@@ -549,7 +554,49 @@ void MipiCamNode::init() {
 
   imu_manager_ = std::make_shared<imu_sensor::ImuManager>();
   imu_manager_->set_sample_rate(imu_sample_rate_);    // 须在 init_sensor 前配置
+  // I2C 兜底后端配置（须在 init_sensor 前）：master 周期取 VIN 实际出帧率
+  // max(framerate, sub_framerate)（底层 VIN 以 max 出帧），整µs 截断（同
+  // vin.c LPWM 与 SDK tracker 的约定）
+  {
+    imu_sensor::I2cImuConfig i2c_cfg;
+    i2c_cfg.bus = imu_i2c_bus_;
+    i2c_cfg.addr = imu_i2c_addr_;
+    i2c_cfg.odr_hz = imu_sample_rate_;
+    int vin_fps = nodePare_->framerate_;
+    if (nodePare_->sub_stream_enable_ && nodePare_->sub_framerate_ > vin_fps) {
+      vin_fps = nodePare_->sub_framerate_;
+    }
+    if (vin_fps <= 0) {
+      RCLCPP_WARN(this->get_logger(),
+                  "invalid framerate %d, assume 30 for IMU timestamp tracker",
+                  vin_fps);
+      vin_fps = 30;
+    }
+    i2c_cfg.master_cycle_ns =
+        (1000000U / static_cast<uint32_t>(vin_fps)) * 1000U;
+    imu_manager_->set_i2c_config(i2c_cfg);
+  }
   if (0 == imu_manager_->init_sensor(imu_type_)) {
+    // WARN 级别：launch 通常 --log-level warn，INFO 不可见。
+    // 打明当前 IMU 实际启动方式 + 请求方式（auto = event→IIO→I2C 兜底）
+    RCLCPP_WARN(this->get_logger(),
+                "IMU started, backend: [%s] (imu_type='%s'%s)",
+                imu_manager_->imu_backend_name().c_str(),
+                imu_type_.c_str(),
+                imu_type_.empty() ? ", auto detect: event->IIO->I2C" : ", forced");
+    // I2C 后端：注册主码流帧时间戳钩子（采集层 multiFrameTask，主码流/双目
+    // 左目每帧）。LPWM 未启动时 IMU 时间戳=采集时刻（CLOCK_REALTIME），不依赖
+    // 该钩子；LPWM 启动且接到 IMU FSYNC 时自动升级 SDK 全锁相，master 用此钩子。
+    if (imu_manager_->isI2cBackend() && mipiCam_ptr_) {
+      RCLCPP_WARN(this->get_logger(),
+                  "I2C IMU timestamps: acquisition time (CLOCK_REALTIME) when "
+                  "no FSYNC/LPWM; camera-frame domain once FSYNC detected. "
+                  "Set frame_ts_type=realtime for image stamps on the same "
+                  "clock (current: '%s')",
+                  nodePare_->frame_ts_type_.c_str());
+      mipiCam_ptr_->setFrameTsHook(
+          [this](uint64_t ts) { imu_manager_->update_master_timestamp_ns(ts); });
+    }
     pub_imu_ = this->create_publisher<sensor_msgs::msg::Imu>("/imu_data", 10);
 
     if (imu_manager_->loadCalibrationFromEeprom())
@@ -570,6 +617,11 @@ void MipiCamNode::init() {
     }
     is_imu_running_ = true;
     imu_timer_.emplace_back(std::make_shared<std::thread>([this]() { while(rclcpp::ok()) {this->read_imu_data();}}));
+  } else {
+    // 启动过程收尾：三种方式（event→IIO→I2C）均未成功，节点以纯相机模式继续
+    RCLCPP_WARN(this->get_logger(),
+                "IMU NOT started: no backend available (event/IIO/i2c all "
+                "failed), node continues camera-only");
   }
 
 }
@@ -967,7 +1019,14 @@ void MipiCamNode::read_imu_data() {
   }
   sensor_msgs::msg::Imu imu_msg;
   imu_msg.header.frame_id = "imu_link";
-  imu_sensor::ImuData_T imu_data;
+  // sensor_msgs/Imu 约定：设备不提供姿态估计时，单位四元数 +
+  // orientation_covariance[0] = -1；其余 covariance 保持 0（未知）
+  imu_msg.orientation.w = 1.0;
+  imu_msg.orientation_covariance[0] = -1.0;
+  // 零初始化 + 仅在读成功时发布：read 超时返回 -1 不触碰输出（event/I2C 后端
+  // 契约一致）。此前超时会重复发布上一条（首次迭代为未初始化栈内存）——
+  // I2C 后端在时间戳锚定前可能数秒无数据，该行为必须修复
+  imu_sensor::ImuData_T imu_data{};
 
   while (is_imu_running_ ) {
     if (fault_injector_) {
@@ -975,7 +1034,9 @@ void MipiCamNode::read_imu_data() {
     }
     size_t subscriber_count = pub_imu_->get_subscription_count();
     if (subscriber_count > 0) {
-      imu_manager_->read_sensor_data(&imu_data);
+      if (imu_manager_->read_sensor_data(&imu_data) != 0) {
+        continue;   // 读超时/后端锁存错误：本轮不发布
+      }
       // 异常模拟注入点（发布层，采集通路不动）：
       // - IMU_STALLED：读后丢弃——继续 read 保持驱动队列新鲜（event 路
       //   deque 深64≈320ms，不读会积压），恢复瞬间发出的就是新鲜数据，

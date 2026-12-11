@@ -520,6 +520,14 @@ int HobotMipiCapIml::stop() {
   return 0;
 }
 
+// camera-IMU 时间同步：注册主码流帧时间戳钩子。
+// 注册发生在 start() 之后（multiFrameTask 已在运行），以互斥保护；
+// 调用点先判空再锁，稳态零开销。
+void HobotMipiCapIml::setFrameTsHook(std::function<void(uint64_t)> hook) {
+	std::lock_guard<std::mutex> lk(frame_ts_hook_mtx_);
+	frame_ts_hook_ = std::move(hook);
+}
+
 std::shared_ptr<VideoBuffer> HobotMipiCapIml::getFrame(std::string channel) {
 	std::shared_ptr<VideoBuffer> buff_ptr = nullptr;
 	if (!started_) {
@@ -709,6 +717,14 @@ void HobotMipiCapIml::multiFrameTask() {
 				if (buff_ptr) {
 					ret = getVnodeFrame(pipe_contex[i].stream_handle, 0, buff_ptr);
 					if (ret == 0) {
+						// camera-IMU 时间同步：主码流左目（pipe 0）每帧喂
+						// master 时间戳（与发布图像 header.stamp 同值同域）
+						if (i == 0 && frame_ts_hook_) {
+							std::lock_guard<std::mutex> ts_hook_lk(frame_ts_hook_mtx_);
+							if (frame_ts_hook_) {
+								frame_ts_hook_(buff_ptr->timestamp);
+							}
+						}
 						if (combine_flag_) {
 							auto buff_tmp = std::make_shared<VideoBuffer>(*buff_ptr);
 							v_frame_que_[i]->push(buff_tmp);

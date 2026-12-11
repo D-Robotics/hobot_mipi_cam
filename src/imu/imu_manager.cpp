@@ -46,6 +46,7 @@ static const char *kImuFamilies[] = {
     // "icm42708",  // 后续扩展：驱动就绪后放开即可
 };
 static const char *kEventSensorType = "event";
+static const char *kI2cSensorType = "i2c";
 
 int ImuManager::auto_detect_iio_devices() {
     printf("\n=== Detected IIO Devices ===\n");
@@ -174,11 +175,50 @@ int ImuManager::tryInitEvent() {
     if (ev->init() == 0) {
         imu_handle = ev;
         event_handle_ = ev;
+        backend_name_ = std::string(kEventSensorType) + "(" +
+                        (it->second.empty() ? "?" : it->second.front().path) + ")";
+        RCLCPP_WARN(rclcpp::get_logger("imu_manager"),
+                "event device init success");
         return 0;
     }
     RCLCPP_WARN(rclcpp::get_logger("imu_manager"),
                 "event device init failed");
     return -1;
+}
+
+// I2C FIFO 轮询兜底初始化（内核驱动未注册或 imu_type="i2c" 强制）
+int ImuManager::tryInitI2c() {
+    I2cImuConfig cfg = i2c_cfg_;
+    if (cfg.odr_hz <= 0) {
+        cfg.odr_hz = sample_rate_hz_ > 0 ? sample_rate_hz_ : 200;
+    }
+    auto dev = std::make_shared<i2c_fifo_device>();
+    dev->set_config(cfg);
+    if (dev->init() == 0) {
+        imu_handle = dev;
+        i2c_handle_ = dev;
+        char tail[64];
+        snprintf(tail, sizeof(tail), " on i2c-%d addr 0x%02x odr %dHz",
+                 dev->resolved_bus(), dev->resolved_addr(),
+                 dev->resolved_odr_hz());
+        backend_name_ = std::string(kI2cSensorType) + ":" + dev->model_name() + tail;
+        RCLCPP_WARN(rclcpp::get_logger("imu_manager"),
+                "i2c fifo imu init success");
+        return 0;
+    }
+    RCLCPP_WARN(rclcpp::get_logger("imu_manager"),
+                "i2c fifo imu init failed");
+    return -1;
+}
+
+void ImuManager::update_master_timestamp_ns(uint64_t ts) {
+    if (i2c_handle_ != nullptr) {
+        i2c_handle_->update_master_timestamp_ns(ts);
+    }
+}
+
+bool ImuManager::isI2cBackend() const {
+    return i2c_handle_ != nullptr;
 }
 
 // IIO 原方式兜底初始化（event 卡死降级路径复用 init_sensor 的第 5 步）
@@ -202,12 +242,16 @@ void ImuManager::init_iio_fallback() {
         imu_handle->set_path(device_info);
         if (imu_handle->init() != 0) {
             imu_handle.reset();
+        } else {
+            backend_name_ = iio_type + " (degraded)";
         }
     }
 }
 
 // 初始化指定类型的传感器
 int ImuManager::init_sensor(std::string sensor_type) {
+    backend_name_.clear();
+
     if (sensor_type.rfind("/dev/input/event", 0) == 0) {
         DeviceInfo_T info;
         info.sensor_type = kEventSensorType;
@@ -215,6 +259,11 @@ int ImuManager::init_sensor(std::string sensor_type) {
         info.d_name = sensor_type.substr(strlen("/dev/input/"));
         devices_map_[kEventSensorType] = {info};
         return tryInitEvent();
+    }
+
+    // 强制 I2C FIFO 轮询模式（无需中断线；跳过 event/IIO 探测）
+    if (sensor_type == kI2cSensorType) {
+        return tryInitI2c();
     }
 
     auto_detect_input_devices();
@@ -230,7 +279,7 @@ int ImuManager::init_sensor(std::string sensor_type) {
                 return 0;
             }
             RCLCPP_WARN(rclcpp::get_logger("imu_manager"),
-                        "event device init failed, fallback to IIO");
+                        "event device init failed, fallback to IIO, then I2C");
         }
     }
     std::vector<DeviceInfo_T> device_info;
@@ -250,7 +299,10 @@ int ImuManager::init_sensor(std::string sensor_type) {
         }
     }
     if (device_info.empty()) {
-        return -1;
+        // event/IIO 节点都不存在（内核驱动未注册/未 probe，如无 DRDY 中断线的
+        // 板子）→ I2C FIFO 轮询兜底。若 IIO 节点在但 init 失败，则不再兜底：
+        // 驱动已注册，语义上就是失败。
+        return tryInitI2c();
     }
     imu_handle = createImuDevice(iio_type);
     if (imu_handle == nullptr) {
@@ -258,6 +310,10 @@ int ImuManager::init_sensor(std::string sensor_type) {
     }
     imu_handle->set_path(device_info);
     auto ret = imu_handle->init();
+    if (ret == 0) {
+        backend_name_ = "iio:" + iio_type + "(" +
+                        (device_info.empty() ? "?" : device_info.front().d_name) + ")";
+    }
     return ret;
 }
 
@@ -290,10 +346,12 @@ int ImuManager::read_sensor_data(ImuData_T* data) {
 void ImuManager::release_sensor() {
     if (imu_handle != nullptr) {
         imu_handle->deinit();
-    } 
+    }
     imu_handle.reset();
     event_handle_.reset();
+    i2c_handle_.reset();
     degraded_to_iio_ = false;
+    backend_name_.clear();
 }
 
 std::shared_ptr<imu_base> ImuManager::createImuDevice(const std::string &dev_name) {
@@ -304,6 +362,16 @@ std::shared_ptr<imu_base> ImuManager::createImuDevice(const std::string &dev_nam
         dev_ptr = ev;
     } else if (dev_name == "icm42688") {
         dev_ptr = std::make_shared<icm42688>();
+    } else if (dev_name == kI2cSensorType) {
+        // 工厂对称分支：实际配置（bus/addr/odr/master_cycle）由
+        // tryInitI2c 经 set_config 注入，此路径仅在直接调用工厂时使用
+        auto dev = std::make_shared<i2c_fifo_device>();
+        I2cImuConfig cfg = i2c_cfg_;
+        if (cfg.odr_hz <= 0) {
+            cfg.odr_hz = sample_rate_hz_ > 0 ? sample_rate_hz_ : 200;
+        }
+        dev->set_config(cfg);
+        dev_ptr = dev;
     }
     return dev_ptr;
 }

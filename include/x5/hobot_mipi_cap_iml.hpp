@@ -92,6 +92,10 @@ class HobotMipiCapIml : public HobotMipiCap {
   // 如果有 vps ，就 输出vps 的分层数据 channel--"single":单sensor，"left": 双目的左sensor，"right":双目的右sensor，"combine"：左右sensor拼合的图像。
   std::shared_ptr<VideoBuffer> getFrame(std::string channel);
 
+  // camera-IMU 时间同步：主码流（双目取左目/pipe 0）每帧的 VideoBuffer::timestamp
+  // 钩子。须在 start() 之后注册（采集线程已在运行，内部以注册互斥保护）。
+  void setFrameTsHook(std::function<void(uint64_t /*frame_ts_ns*/)> hook) override;
+
  protected:
   //遍历初始话的mipi host.
   void listMipiHost(std::vector<int> &mipi_hosts, std::vector<int> &started,
@@ -166,6 +170,11 @@ class HobotMipiCapIml : public HobotMipiCap {
   hbn_vnode_handle_t vse_node_handle[PIPES_TOTAL] = {0};
 
   std::vector<pipe_contex_t> pipe_contex;
+
+  // 主码流帧时间戳钩子（setFrameTsHook 注册；multiFrameTask 中 pipe 0/左目
+  // 主码流每帧调用）。注册发生在 start() 之后、采集线程运行中，故需互斥。
+  std::function<void(uint64_t)> frame_ts_hook_;
+  std::mutex frame_ts_hook_mtx_;
 };
 
 }  // namespace mipi_cam

@@ -128,6 +128,9 @@ class MipiCamIml : public MipiCam {
 
   bool isCapturing();
 
+  // camera-IMU 时间同步：转发给 HobotMipiCap（S100 实现为主码流/左目每帧钩子）
+  void setFrameTsHook(std::function<void(uint64_t)> hook) override;
+
  private:
   inline void NV12_TO_BGR24(unsigned char *_src, unsigned char *_RGBOut, int width, int height);
 
@@ -319,6 +322,12 @@ int MipiCamIml::stop() {
 }
 
 bool MipiCamIml::isCapturing() { return is_capturing_; }
+
+void MipiCamIml::setFrameTsHook(std::function<void(uint64_t)> hook) {
+  if (mipiCap_ptr_) {
+    mipiCap_ptr_->setFrameTsHook(std::move(hook));
+  }
+}
 
 bool MipiCamIml::getImage(builtin_interfaces::msg::Time &stamp,
                           std::string &encoding,
