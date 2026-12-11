@@ -77,9 +77,12 @@ class event_device : public imu_base {
 
     // ---- 采样率（ODR，即事件帧率，Hz）----
     // 默认 kDefaultSampleRateHz。init() 时写入本族 IIO 设备的速率属性
-    // （kImuFamilies.rate_attr），deinit() 恢复原值；须在 init() 前调用。
-    // 0 = 不配置，沿用驱动默认。只对族配置表里声明了 rate_attr 的传感器族
-    // 生效（目前 X5 icm42607）。
+    // （kImuFamilies.rate_attr / dev_rate_attr），deinit() 恢复原值；须在
+    // init() 前调用。0 = 不配置，沿用驱动默认。只对族配置表里声明了速率
+    // 属性的传感器族生效：X5 icm42607 走通道级 in_accel_rate /
+    // in_anglvel_rate，S100 icm42688 走设备级 sampling_frequency（同
+    // icm42688.cpp 的 configure_device；注意 event 稳定上限取已知板最低值
+    // 200Hz——S100 实测，X5 同款驱动实测 500Hz 正常——超过有 WARN 但不阻止）。
     static constexpr int kDefaultSampleRateHz = 200;
     void set_sample_rate(int hz) { sample_rate_hz_ = hz; }
 
