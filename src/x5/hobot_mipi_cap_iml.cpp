@@ -520,10 +520,21 @@ int HobotMipiCapIml::stop() {
   return 0;
 }
 
+// LPWM 触发沿时间戳（ns）；trig_tv 无效（全 0，LPWM 未使能/无外触发）时返回 0。
+// camera-IMU 时间同步（imu_sync_mode=sdk）用它作为 master 时基喂 IMU 跟踪器
+static uint64_t trigTvToNs(const struct timeval &tv) {
+	if (tv.tv_sec == 0 && tv.tv_usec == 0) {
+		return 0;
+	}
+	return static_cast<uint64_t>(tv.tv_sec) * 1000000000ULL +
+	       static_cast<uint64_t>(tv.tv_usec) * 1000ULL;
+}
+
 // camera-IMU 时间同步：注册主码流帧时间戳钩子。
 // 注册发生在 start() 之后（multiFrameTask 已在运行），以互斥保护；
 // 调用点先判空再锁，稳态零开销。
-void HobotMipiCapIml::setFrameTsHook(std::function<void(uint64_t)> hook) {
+void HobotMipiCapIml::setFrameTsHook(
+    std::function<void(uint64_t, uint64_t)> hook) {
 	std::lock_guard<std::mutex> lk(frame_ts_hook_mtx_);
 	frame_ts_hook_ = std::move(hook);
 }
@@ -636,7 +647,8 @@ int HobotMipiCapIml::getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::
 		buff_ptr->timestamp = out_img.info.sys_timestamps;
 	} else {
 		buff_ptr->timestamp = out_img.info.timestamps;
-	}                       
+	}
+	buff_ptr->trigger_ts_ns = trigTvToNs(out_img.info.trig_tv);
 						
 	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
 			"capture a frame, handle: %llu, id: %d, timestamps: %f, current uptime: %f, sys_timestamps: %f, HW timestamp: %f, trig timestamp: %f,"
@@ -718,11 +730,13 @@ void HobotMipiCapIml::multiFrameTask() {
 					ret = getVnodeFrame(pipe_contex[i].stream_handle, 0, buff_ptr);
 					if (ret == 0) {
 						// camera-IMU 时间同步：主码流左目（pipe 0）每帧喂
-						// master 时间戳（与发布图像 header.stamp 同值同域）
+						// master 时间戳（帧戳与 LPWM 触发沿两个载荷；
+										// imu_sync_mode=sdk 用 trig，soft 用帧戳）
 						if (i == 0 && frame_ts_hook_) {
 							std::lock_guard<std::mutex> ts_hook_lk(frame_ts_hook_mtx_);
 							if (frame_ts_hook_) {
-								frame_ts_hook_(buff_ptr->timestamp);
+								frame_ts_hook_(buff_ptr->timestamp,
+															buff_ptr->trigger_ts_ns);
 							}
 						}
 						if (combine_flag_) {

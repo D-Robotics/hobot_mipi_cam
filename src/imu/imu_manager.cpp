@@ -194,6 +194,7 @@ int ImuManager::tryInitI2c() {
     }
     auto dev = std::make_shared<i2c_fifo_device>();
     dev->set_config(cfg);
+    dev->set_handshake_done_cb(i2c_handshake_cb_);
     if (dev->init() == 0) {
         imu_handle = dev;
         i2c_handle_ = dev;
@@ -219,6 +220,10 @@ void ImuManager::update_master_timestamp_ns(uint64_t ts) {
 
 bool ImuManager::isI2cBackend() const {
     return i2c_handle_ != nullptr;
+}
+
+bool ImuManager::i2c_handshake_done() const {
+    return i2c_handle_ == nullptr || i2c_handle_->handshake_done();
 }
 
 // IIO 原方式兜底初始化（event 卡死降级路径复用 init_sensor 的第 5 步）

@@ -21,8 +21,10 @@
 #include "hobot_mipi_calibration.hpp"
 
 // #include <vector>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include "sensor_msgs/image_encodings.hpp"
@@ -142,6 +144,15 @@ class MipiCamNode : public rclcpp::Node {
   // I2C 兜底后端总线/地址（参数 imu_i2c_bus / imu_i2c_addr；-1 = 自动扫）
   int imu_i2c_bus_ = -1;
   int imu_i2c_addr_ = -1;
+  // IMU 启动/同步逻辑（参数 imu_sync_mode）：soft（默认，现状）/
+  // sdk（SDK 启动逻辑：IMU FIFO 先开流 + FSYNC 握手放行相机 + master=
+  // LPWM 触发沿）。仅对 I2C 后端生效
+  std::string imu_sync_mode_;
+  bool imu_sdk_mode_ = false;
+  // sdk 模式的 FSYNC 握手等待（init 主线程 cv 等待，i2c 轮询线程回调置位）
+  std::mutex imu_handshake_mtx_;
+  std::condition_variable imu_handshake_cv_;
+  bool imu_handshake_done_ = false;
   rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr pub_imu_;
   std::shared_ptr<imu_sensor::ImuManager> imu_manager_;
   std::vector<std::shared_ptr<std::thread>> imu_timer_;

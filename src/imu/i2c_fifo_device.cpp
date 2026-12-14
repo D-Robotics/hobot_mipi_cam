@@ -238,6 +238,7 @@ int i2c_fifo_device::init()
 
     is_running_ = true;
     latched_error_ = false;
+    handshake_done_.store(false, std::memory_order_release);
     poll_thread_ =
         std::make_shared<std::thread>(&i2c_fifo_device::pollThread, this);
     initialized_ = true;
@@ -328,6 +329,30 @@ void i2c_fifo_device::pollThread()
             continue;
         }
 
+        // SDK 启动握手（imu_sync_mode=sdk，cfg.fsync_handshake）：等"末包带
+        // FSYNC 的批"（SDK imu_thread_func 的 camera_released 判定）才放行
+        // 相机。握手完成前的批（含触发放行的这批）全部丢弃——保证首个
+        // FSYNC 早于首个 master（inner 首个 FSYNC 分支的 sample_count 除法
+        // 防护）且 LPWM 起振前的无锚数据不进队列。握手批末包经
+        // get_slave_timestamp 计入 inner（master 门丢弃，ts=0），后续批全程
+        // 走 FSYNC 锁相路径，无采集时刻时间戳混入
+        if (cfg_.fsync_handshake && !handshake_done_.load(std::memory_order_acquire)) {
+            if (raw[n - 1].is_fsync) {
+                handshake_done_.store(true, std::memory_order_release);
+                uint64_t delta_ns =
+                    static_cast<uint64_t>(raw[n - 1].delta_time_us) * 1000ULL;
+                (void)tracker_->get_slave_timestamp(true, &delta_ns);
+                RCLCPP_WARN(rclcpp::get_logger("i2c_fifo_device"),
+                            "FSYNC handshake done (fsync-marked batch tail), "
+                            "releasing camera start");
+                if (handshake_done_cb_) {
+                    handshake_done_cb_();
+                }
+            }
+            usleep(kPollIdleUs);
+            continue;
+        }
+
         // 采集时刻模式：本批读取完成时刻为时间戳锚（最新样本=读取时刻，
         // 更早样本按周期回推）；周期由 tracker 按读取区间实测收敛。
         // FSYNC 模式（LPWM 已启动）逐包走 tracker 的 SDK 锁相路径。
@@ -343,13 +368,22 @@ void i2c_fifo_device::pollThread()
 
             uint64_t ts = 0;
             if (tracker_->fsync_mode()) {
-                // FSYNC 全锁相：SDK tracker 逐包换算（首个 FSYNC 包在此
-                // 触发采集时刻模式→锁相模式的升级）
+                // FSYNC 全锁相：SDK tracker 逐包换算
                 uint64_t delta_ns =
                     static_cast<uint64_t>(p.delta_time_us) * 1000ULL;
                 ts = tracker_->get_slave_timestamp(
                     p.is_fsync, p.is_fsync ? &delta_ns : nullptr);
-                if (ts == 0) continue;   // 升级切换/握手期丢弃
+                if (ts == 0) continue;   // 握手/master 未就绪期丢弃
+            } else if (p.is_fsync) {
+                // 采集时刻模式下出现 FSYNC 包（LPWM 已启动且接到 IMU FSYNC）
+                // → 触发升级到 SDK 全锁相模式。该包经 get_slave_timestamp
+                // 计入 inner 后被 master 门丢弃（ts=0，master 尚未有效）；
+                // 批内后续包走上面的锁相分支，升级前已入队的采集时刻样本
+                // 由批尾 flushQueue 清空（两套时间线不混排）
+                uint64_t delta_ns =
+                    static_cast<uint64_t>(p.delta_time_us) * 1000ULL;
+                ts = tracker_->get_slave_timestamp(true, &delta_ns);
+                if (ts == 0) continue;
             } else {
                 // LPWM 未启动（无 FSYNC）：采集时刻时间戳
                 ts = t_read_ns - (n - 1 - i) * acq_period_ns;

@@ -179,6 +179,7 @@ class VideoBuffer : public std::enable_shared_from_this<VideoBuffer> {
   }
   VideoBuffer(const VideoBuffer& other) {
     timestamp = other.timestamp;
+    trigger_ts_ns = other.trigger_ts_ns;
     frame_id = other.frame_id;
     width = other.width;
     height = other.height;
@@ -191,6 +192,9 @@ class VideoBuffer : public std::enable_shared_from_this<VideoBuffer> {
     w_manager = other.w_manager;
   }
   uint64_t timestamp;
+  // LPWM 触发沿时间戳（out_img.info.trig_tv，ns；未使能 LPWM/无效时为 0）。
+  // camera-IMU 时间同步的 master 时基（imu_sync_mode=sdk 时喂 IMU 时间戳跟踪器）
+  uint64_t trigger_ts_ns = 0;
   uint32_t frame_id;
   int width;
   int height;

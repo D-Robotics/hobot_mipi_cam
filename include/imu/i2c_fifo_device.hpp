@@ -19,6 +19,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -43,6 +44,11 @@ struct I2cImuConfig {
   uint8_t bw_sel = 1;
   /// VIN 帧周期 ns：(1000000U/max(framerate,sub_framerate))*1000U 整µs 截断
   uint32_t master_cycle_ns = 0;
+  /// SDK 启动握手（imu_sync_mode=sdk，对齐 SDK imu_thread_func 的
+  /// camera_released）：读到"末包带 FSYNC 的批"前丢弃所有批并经
+  /// handshake_done_cb 通知（节点以此放行相机 start）。握手保证首个
+  /// FSYNC 早于首个 master（inner tracker 首个 FSYNC 分支的除零防护）
+  bool fsync_handshake = false;
 };
 
 /**
@@ -85,6 +91,24 @@ class i2c_fifo_device : public imu_base {
   /// 配置参数，须在 init() 前调用（幂等覆盖）
   void set_config(const I2cImuConfig &cfg);
 
+  /// 注册 FSYNC 握手完成回调（cfg.fsync_handshake 时生效；须在 init() 前
+  /// 调用）。回调在轮询线程上下文触发，只应做轻量通知（置标志/notify cv），
+  /// 不得阻塞——相机 start 等重活由等待方线程执行
+  void set_handshake_done_cb(std::function<void()> cb) {
+    handshake_done_cb_ = std::move(cb);
+  }
+
+  /// FSYNC 握手是否已完成（cfg.fsync_handshake=false 时恒为 true）
+  bool handshake_done() const {
+    return !cfg_.fsync_handshake || handshake_done_.load(std::memory_order_acquire);
+  }
+
+  /// 放弃握手等待（节点侧超时回落 soft 用）：置位后轮询线程停止丢批，
+  /// 走常规路径（采集时刻时间戳起步，FSYNC 出现仍自动升级锁相）
+  void abandon_fsync_handshake() {
+    handshake_done_.store(true, std::memory_order_release);
+  }
+
   /// 采集线程每帧调用，喂 master（相机帧）时间戳；内部处理重锚后的队列清空
   void update_master_timestamp_ns(uint64_t ts);
 
@@ -119,6 +143,11 @@ class i2c_fifo_device : public imu_base {
   std::atomic<bool> latched_error_{false};
   bool initialized_ = false;
   std::shared_ptr<std::thread> poll_thread_;
+
+  // FSYNC 握手（cfg_.fsync_handshake）：pollThread 检测"末包带 FSYNC 的批"
+  // 后置位并通知（轻量回调）；节点超时回落时从外部置位（abandon）
+  std::atomic<bool> handshake_done_{false};
+  std::function<void()> handshake_done_cb_;
 
   std::mutex mtx_;                 // 仅保护 que_
   std::condition_variable cv_;

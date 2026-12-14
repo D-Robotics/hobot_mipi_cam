@@ -21,6 +21,8 @@
 #include <string>
 #include <memory>
 
+#include <functional>
+
 #include "imu_base.hpp"
 #include "event_device.hpp"
 #include "i2c_fifo_device.hpp"
@@ -44,8 +46,24 @@ class ImuManager {
   /// event 通路转给 event_device；I2C 兜底通路作为 ODR（模型不支持时降 200）。
   void set_sample_rate(int hz) { sample_rate_hz_ = hz; }
 
-  /// 配置 I2C 兜底后端（bus/addr/odr/主码流帧周期），须在 init_sensor() 前调用
+  /// 配置 I2C 兜底后端（bus/addr/odr/主码流帧周期/FSYNC 握手），须在
+  /// init_sensor() 前调用
   void set_i2c_config(const I2cImuConfig &cfg) { i2c_cfg_ = cfg; }
+
+  /// 注册 I2C 后端的 FSYNC 握手完成回调（i2c_cfg_.fsync_handshake 时生效；
+  /// 须在 init_sensor() 前调用）。回调在轮询线程触发，只做轻量通知
+  void set_i2c_handshake_cb(std::function<void()> cb) { i2c_handshake_cb_ = std::move(cb); }
+
+  /// I2C 后端 FSYNC 握手是否完成（非握手配置/非 I2C 后端恒 true）
+  bool i2c_handshake_done() const;
+
+  /// 放弃 FSYNC 握手等待（超时回落 soft：轮询线程停止丢批，采集时刻
+  /// 时间戳起步、FSYNC 出现仍自动升级锁相）
+  void abandon_i2c_handshake() {
+    if (i2c_handle_ != nullptr) {
+      i2c_handle_->abandon_fsync_handshake();
+    }
+  }
 
   /// 喂 master（相机帧）时间戳给 I2C 后端的时间戳跟踪器；其他后端为 no-op。
   /// 由采集层帧钩子（主码流/左目）每帧调用。
@@ -89,6 +107,9 @@ private:
 
   // I2C 兜底后端配置（set_i2c_config / init_sensor 前生效）
   I2cImuConfig i2c_cfg_;
+
+  // I2C 后端 FSYNC 握手完成回调（set_i2c_handshake_cb / init_sensor 前注册）
+  std::function<void()> i2c_handshake_cb_;
 
   // 当前后端名（日志可观察自动检测优先级）
   std::string backend_name_;
