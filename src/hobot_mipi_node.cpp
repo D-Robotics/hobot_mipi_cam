@@ -520,6 +520,14 @@ void MipiCamNode::init() {
         "/mipi_cam_fault_status", 10);
   }
 
+  // start the camera（lpwm 使能：握手后；否则：立即）
+  if (0 != mipiCam_ptr_->start()) {
+    RCLCPP_ERROR_ONCE(rclcpp::get_logger("mipi_node"),
+                      "mipi camera start failed!");
+    rclcpp::shutdown();
+    return;
+  }
+
   // ---- IMU 先于相机 start 初始化 ----
   // lpwm_enable=true（LPWM 真实使能，FSYNC 存在）时采用 SDK 的启动顺序
   // （dstereo_cam.cpp dsc_start）：IMU FIFO 先开流，等"末包带 FSYNC 的批"
@@ -606,14 +614,6 @@ void MipiCamNode::init() {
     }
   }
 
-  // start the camera（lpwm 使能：握手后；否则：立即）
-
-  if (0 != mipiCam_ptr_->start()) {
-    RCLCPP_ERROR_ONCE(rclcpp::get_logger("mipi_node"),
-                      "mipi camera start failed!");
-    rclcpp::shutdown();
-    return;
-  }
 
   const int period_ms = 1000.0 / nodePare_->framerate_;
 
