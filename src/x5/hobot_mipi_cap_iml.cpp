@@ -405,41 +405,6 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
   cap_info_.sensor_type = pipe_contex[0].sensor_config.sensor_name;
 
   m_inited_ = true;
-
-  return ret;
-}
-
-int HobotMipiCapIml::deInit() {
-  int i = 0;
-  if (m_inited_) {
-	m_inited_ = false;
-	
-	for(auto contex : pipe_contex){
-		hbn_vflow_destroy(contex.vflow_fd);
-	}
-
-	hb_mem_module_close();
-	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
-       "x5_cam_deinit end.\n");
-  }
-
-  return 0;
-}
-
-
-int HobotMipiCapIml::start() {
-  int i = 0, ret = 0;
-  // 使能 vps
-  for(auto contex : pipe_contex){
-    ret = hbn_vflow_start(contex.vflow_fd);
-    ERR_CON_EQ(ret, 0);
-  }
-  for(auto contex : pipe_contex){
-	contex.vse_node_handle = hbn_vflow_get_vnode_handle(contex.vflow_fd, HB_VSE, 0);
-	if (contex.vse_node_handle <= 0) {
-		printf("get vflow %d vse handle error\n", i);
-	}
-  }
   started_ = true;
   if (!pipe_contex.empty()) {
 	  for(auto contex : pipe_contex) {
@@ -477,6 +442,69 @@ int HobotMipiCapIml::start() {
 		  }
 	  }
   }
+  return ret;
+}
+
+int HobotMipiCapIml::deInit() {
+  int i = 0;
+  if (m_inited_) {
+	m_inited_ = false;
+
+	// init() 创建的码流获取线程：未 start() 即 deInit 时仍在同步门等待——
+	// 唤醒并 join，避免线程析构 terminate（正常路径 stop() 已 join，
+	// joinable 判空幂等）。sync_task/sub_sync_task 循环条件为 rclcpp::ok()
+	// 不随 started_ 退出，仍由 stop() 生命周期负责
+	{
+		std::lock_guard<std::mutex> lk(vflow_start_mtx_);
+		started_ = false;
+		vflow_started_ = false;
+	}
+	vflow_start_cv_.notify_all();
+	if (multi_frame_task_ && multi_frame_task_->joinable()) {
+		multi_frame_task_->join();
+	}
+	if (sub_multi_frame_task_ && sub_multi_frame_task_->joinable()) {
+		sub_multi_frame_task_->join();
+	}
+
+	for(auto contex : pipe_contex){
+		hbn_vflow_destroy(contex.vflow_fd);
+	}
+
+	hb_mem_module_close();
+	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+       "x5_cam_deinit end.\n");
+  }
+
+  return 0;
+}
+
+
+int HobotMipiCapIml::start() {
+  int i = 0, ret = 0;
+  // 使能 vps
+  for(auto contex : pipe_contex){
+    ret = hbn_vflow_start(contex.vflow_fd);
+    ERR_CON_EQ(ret, 0);
+  }
+#if 0
+  if (cap_info_.lpwm_enable_) {
+	for(auto contex : pipe_contex){
+		lpwm_enable_chn(&contex, 0, 4);
+		lpwm_enable_chn(&contex, 0, 5);
+		lpwm_enable_chn(&contex, 0, 6);
+		lpwm_enable_chn(&contex, 0, 7);
+	}
+  }
+#endif
+  // vflow 已真正启动（attach + start + lpwm 完成）：放行 init() 中创建的
+  // 码流获取线程（multiFrameTask/subMultiFrameTask 在 vflow_start_cv_ 等待）
+  {
+	std::lock_guard<std::mutex> lk(vflow_start_mtx_);
+	vflow_started_ = true;
+  }
+  vflow_start_cv_.notify_all();
+
   if (pipe_contex.size() > 1 &&
       (pipe_contex[0].cap_info_->sync_awb_
           || pipe_contex[0].cap_info_->sync_ccm_
@@ -495,8 +523,15 @@ int HobotMipiCapIml::stop() {
       "x5 camera isn't started");
     return -1;
   }
-  // Safety cleanup: ensure threads are joined before destruction
-  started_ = false;
+  // Safety cleanup: ensure threads are joined before destruction。
+  // 同步门一并关闭并唤醒：等待 start() 放行的码流线程直接退出（started_
+  // 的写在 vflow_start_mtx_ 内，与等待谓词无竞态）
+  {
+	std::lock_guard<std::mutex> lk(vflow_start_mtx_);
+	started_ = false;
+	vflow_started_ = false;
+  }
+  vflow_start_cv_.notify_all();
   if (multi_frame_task_ && multi_frame_task_->joinable()) {
     multi_frame_task_->join();
   }
@@ -673,8 +708,14 @@ int HobotMipiCapIml::getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::
 }
 
 void HobotMipiCapIml::multiFrameTask() {
+	// 线程在 init() 创建、vflow 到 start() 才真正出数：在同步门上等待
+	// 放行，避免 select 对未启动的管线空转超时。stop()/deInit() 置
+	// started_=false 并 notify，等待中的线程直接退出
+	{
+		std::unique_lock<std::mutex> lk(vflow_start_mtx_);
+		vflow_start_cv_.wait(lk, [this] { return vflow_started_ || !started_; });
+	}
 	if (!started_) {
-	   RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "s600 camera isn't started");
 	  return;
 	}
 	if (pipe_contex.empty()) {
@@ -755,8 +796,14 @@ void HobotMipiCapIml::multiFrameTask() {
 }
 
 void HobotMipiCapIml::subMultiFrameTask() {
+	// 线程在 init() 创建、vflow 到 start() 才真正出数：在同步门上等待
+	// 放行，避免 select 对未启动的管线空转超时。stop()/deInit() 置
+	// started_=false 并 notify，等待中的线程直接退出
+	{
+		std::unique_lock<std::mutex> lk(vflow_start_mtx_);
+		vflow_start_cv_.wait(lk, [this] { return vflow_started_ || !started_; });
+	}
 	if (!started_) {
-	   RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "s600 camera isn't started");
 	  return;
 	}
 	if (pipe_contex.empty()) {
@@ -1288,6 +1335,50 @@ int HobotMipiCapIml::creat_gdc_node(pipe_contex_t *pipe_contex) {
 	return 0;
 }
 
+int HobotMipiCapIml::lpwm_enable_chn(pipe_contex_t *pipe_contex, uint8_t enable, uint8_t chn)
+{
+	vin_attr_ex_t vin_attr_ex = {};
+	uint64_t vin_attr_ex_mask = 0;
+	uint32_t ret = 0;
+
+	printf("%s enable = %d, chn = %d \n", __func__, enable, chn);
+
+	int vin_fps = pipe_contex->cap_info_->fps;
+	if (pipe_contex->cap_info_->sub_stream_enable_) {
+		vin_fps = vin_fps < pipe_contex->cap_info_->sub_fps ? pipe_contex->cap_info_->sub_fps : vin_fps;
+	}
+	int fps_rate = (1000000 / vin_fps);
+	vin_attr_ex.vin_attr_ex_mask = 0x10; //bit4 for lpwm
+	vin_attr_ex.dynamic_fps_attr.lpwm_chn = chn;
+	vin_attr_ex.dynamic_fps_attr.period = fps_rate;
+	vin_attr_ex.dynamic_fps_attr.offset = 10;
+	vin_attr_ex.dynamic_fps_attr.duty_time = 100;
+	vin_attr_ex.dynamic_fps_attr.trigger_source = 0;
+	vin_attr_ex.dynamic_fps_attr.trigger_mode = 0;
+
+
+	if (enable == 0)
+		vin_attr_ex.dynamic_fps_attr.enable = LPWM_ONLY_DISABLE;
+	else if (enable == 1)
+		vin_attr_ex.dynamic_fps_attr.enable = LPWM_ONLY_ENABLE;
+
+	vin_attr_ex_mask = vin_attr_ex.vin_attr_ex_mask;
+	if (vin_attr_ex_mask) {
+		for (uint8_t i = 0; i < VIN_ATTR_EX_INVALID; i ++) {
+			if ((vin_attr_ex_mask & (1 << i)) == 0)
+				continue;
+
+			vin_attr_ex.ex_attr_type = static_cast<vin_attr_ex_type_e>(i);
+			/*we need to set hbn_vnode_set_attr_ex in a loop*/
+			ret = hbn_vnode_set_attr_ex(pipe_contex->vin_node_handle, &vin_attr_ex);
+			ERR_CON_EQ(ret, 0);
+		}
+	}
+
+	return ret;
+}
+
+
 int HobotMipiCapIml::create_and_run_vflow(pipe_contex_t *pipe_contex) {
 	if (pipe_contex == nullptr) {
 		return -1;
@@ -1472,10 +1563,10 @@ int HobotMipiCapIml::create_and_run_vflow(pipe_contex_t *pipe_contex) {
 		pipe_contex->sub_stream_handle = pipe_contex->vse_node_handle;
 	}
 
-
 	ret = hbn_camera_attach_to_vin(pipe_contex->cam_fd,
 							pipe_contex->vin_node_handle);
 	ERR_CON_EQ(ret, 0);
+
 	//if(strcasecmp(pipe_contex->sensor_config.sensor_name, "sc230ai-30fps") == 0) {
 	//  ret = hbn_camera_change_fps(pipe_contex->cam_fd, pipe_contex->sensor_config.camera_config->fps);
 	//  ERR_CON_EQ(ret, 0);

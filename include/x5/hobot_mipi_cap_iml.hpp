@@ -21,6 +21,7 @@
 #include <queue>
 #include <thread>
 #include <mutex>
+#include <condition_variable>
 #include "hobot_mipi_cap.hpp"
 #include "hobot_mipi_comm.hpp"
 #include "hb_camera_interface.h"
@@ -121,11 +122,19 @@ class HobotMipiCapIml : public HobotMipiCap {
   int creat_gdc_node(pipe_contex_t *pipe_contex);
   int creat_gdc_node_r(pipe_contex_t *pipe_contex);
   int creat_camera_node(camera_config_t* camera_config,int64_t* cam_fd);
+  int lpwm_enable_chn(pipe_contex_t *pipe_contex, uint8_t enable, uint8_t chn);
   
   int config_awb_otp(pipe_contex_t *pipe_contex); 
 
   bool m_inited_ = false;
   bool started_ = false;
+  // 码流获取线程与 start() 的同步门：线程在 init() 创建（早于 vflow 启动），
+  // multiFrameTask/subMultiFrameTask 先在门上等待，start() 完成 vflow 启动后
+  // notify 放行；stop()/deInit() 置 started_=false 并 notify，等待中的线程
+  // 直接退出（started_ 的写均在 vflow_start_mtx_ 内，等待谓词无竞态）
+  std::mutex vflow_start_mtx_;
+  std::condition_variable vflow_start_cv_;
+  bool vflow_started_ = false;
   bool combine_flag_ = false;
   int vin_enable_ = true;
   int vps_enable_ = true;
