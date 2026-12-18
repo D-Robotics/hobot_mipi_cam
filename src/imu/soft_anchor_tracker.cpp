@@ -26,6 +26,10 @@ namespace {
 constexpr uint64_t kNsPerSec = 1000000000ULL;
 constexpr uint64_t kMasterStarveWarnNs = 5 * kNsPerSec;   // FSYNC 模式 master 断流告警阈值
 constexpr uint64_t kWarnThrottleNs = 5 * kNsPerSec;       // 告警节流
+// NTP 步进判定容差（RT−MONO 基线偏离）。下限取 50ms：chrony/ntpd 默认
+// 步进阈值 128ms（更小的校时走 slew 渐变），真实步进≥该量级；采样噪声
+// µs 级、批间 slew 漂移 µs 级，远低于容差，无误判空间
+constexpr int64_t kRtStepTolNs = 50000000LL;
 
 uint64_t wallClockNs()
 {
@@ -39,17 +43,31 @@ uint64_t wallClockNs()
 SoftAnchorTracker::SoftAnchorTracker(const Config &cfg)
     : inner_(cfg.master_cycle_ns),
       pi_(cfg.kp, 0.0, 0.0),
-      cfg_(cfg)
+      cfg_(cfg),
+      out_offset_ns_(cfg.out_offset_seed_ns)
 {
 }
 
-bool SoftAnchorTracker::update_master_timestamp_ns(uint64_t ts)
+void SoftAnchorTracker::update_master_timestamp_ns(uint64_t lock_ts_ns,
+                                                   uint64_t out_ts_ns)
 {
     std::lock_guard<std::mutex> lock(mtx_);
 
+    // 双域换算记录：同一帧事件的（输出域戳 − 锁相域戳），逐帧实测。NTP
+    // 校时只改变 out_ts_ns（锁相域帧戳不受影响）——步进体现为 offset 跳变
+    // （图像帧戳同帧跳变，两域天然一致），slew 被 offset 逐帧跟踪；锁相环
+    // 全程不接触校时，无需步进检测/重锚（也就没有其假阳性）。offset 跳变
+    // 后已入队样本保留入队时刻纪元（与图像流步进边界的帧行为一致），
+    // 不 flush
+    if (lock_ts_ns != 0 && out_ts_ns != 0) {
+        out_offset_ns_ = 
+            static_cast<int64_t>(out_ts_ns) - static_cast<int64_t>(lock_ts_ns);
+    }
     if (mode_ != Mode::kFsync) {
-        // 采集时刻模式：时间戳 = FIFO 读取时刻，不依赖相机帧
-        return false;
+        // 采集时刻模式：锁相不依赖 master（时间戳 = 读取时刻 + offset），只
+        // 取 offset；不向 inner 转发——保持"首个 FSYNC 早于首个 master"的
+        // SDK 握手次序（inner 首个 FSYNC 分支的除零防护，见 hpp 注释）
+        return;
     }
 
     // FSYNC 模式 master 断流诊断（仅日志，不影响输出时间戳）
@@ -65,8 +83,7 @@ bool SoftAnchorTracker::update_master_timestamp_ns(uint64_t ts)
     }
     last_master_wall_ns_ = now_wall;
 
-    inner_.update_master_timestamp_ns(ts);
-    return false;
+    inner_.update_master_timestamp_ns(lock_ts_ns);
 }
 
 uint64_t SoftAnchorTracker::get_slave_timestamp(bool is_fsync,
@@ -75,13 +92,16 @@ uint64_t SoftAnchorTracker::get_slave_timestamp(bool is_fsync,
     std::lock_guard<std::mutex> lock(mtx_);
 
     if (mode_ == Mode::kFsync) {
-        return inner_.get_slave_timestamp(is_fsync,
-                                          is_fsync ? trig_fsync_dt_ns : nullptr);
+        // FSYNC 全锁相：SDK tracker 逐包换算（锁相域），0 为"该包丢弃"
+        // 哨兵（握手/master 未就绪期），原样透传
+        const uint64_t v = inner_.get_slave_timestamp(
+            is_fsync, is_fsync ? trig_fsync_dt_ns : nullptr);
+        return v == 0 ? 0 : toOutDomain(v);
     }
 
     if (!is_fsync) {
         // 采集时刻模式的普通包时间戳由调用方按批内索引计算
-        // （ts = t_read − (n−1−i)×period），不经此接口
+        // （lock_ts = t_read − (n−1−i)×period，加 offset 得输出域），不经此接口
         return 0;
     }
 
@@ -94,8 +114,9 @@ uint64_t SoftAnchorTracker::get_slave_timestamp(bool is_fsync,
     mode_ = Mode::kFsync;
     RCLCPP_INFO(rclcpp::get_logger("soft_anchor_tracker"),
                 "FSYNC packets detected, upgrade to SDK phase-locked mode "
-                "(master = camera frame timestamps)");
-    return inner_.get_slave_timestamp(true, trig_fsync_dt_ns);
+                "(master = NTP-immune frame timestamps, lock domain)");
+    const uint64_t v = inner_.get_slave_timestamp(true, trig_fsync_dt_ns);
+    return v == 0 ? 0 : toOutDomain(v);
 }
 
 uint64_t SoftAnchorTracker::note_read_batch(uint64_t t_read_ns, std::size_t n)
@@ -112,8 +133,9 @@ uint64_t SoftAnchorTracker::note_read_batch(uint64_t t_read_ns, std::size_t n)
         period_ = cfg_.nominal_period_ns;
         t_prev_read_ = t_read_ns;
         RCLCPP_INFO(rclcpp::get_logger("soft_anchor_tracker"),
-                    "acquisition-timestamp mode (no FSYNC/LPWM): IMU stamps = "
-                    "host read time (CLOCK_REALTIME), nominal period %llu ns",
+                    "acquisition-timestamp mode (no FSYNC/LPWM): IMU lock-domain "
+                    "stamps = host read time (CLOCK_MONOTONIC), converted to "
+                    "the frame_ts_type domain per frame, nominal period %llu ns",
                     static_cast<unsigned long long>(period_));
         return period_;
     }
@@ -142,10 +164,57 @@ uint64_t SoftAnchorTracker::note_read_batch(uint64_t t_read_ns, std::size_t n)
     return period_;
 }
 
+void SoftAnchorTracker::note_rt_offset_sample(int64_t rt_minus_mono_ns)
+{
+    std::lock_guard<std::mutex> lock(mtx_);
+
+    // 仅采集时刻模式 + REALTIME 输出域：sensor 域不受 NTP 影响，FSYNC 模
+    // 式 offset 逐帧刷新（≤1 帧周期）
+    if (mode_ != Mode::kAcquisition || !cfg_.out_domain_realtime) {
+        return;
+    }
+
+    if (rt_baseline_ns_ == 0) {
+        rt_baseline_ns_ = rt_minus_mono_ns;   // 首样本建立基线（RT−MONO 恒正，0 可作哨兵）
+        return;
+    }
+
+    const int64_t dev = rt_minus_mono_ns - rt_baseline_ns_;
+    if (dev > -kRtStepTolNs && dev < kRtStepTolNs) {
+        rt_baseline_ns_ = rt_minus_mono_ns;   // 正常批：基线跟随（吸收 slew 漂移）
+        return;
+    }
+
+    // NTP 校时步进（或休眠唤醒等 RT 跳变）：按变化量叠加到当前 offset——
+    // 保留 offset 现有构成（种子/帧实测含其固有偏差），只施加步进量；
+    // 本批时间戳即刻用新纪元（调用方采样后重取 offset 快照）。已入队样本
+    // 保留旧纪元（与图像流步进边界行为一致，不 flush）；反向步进使输出
+    // 戳非单调，图像流同样如此，属域语义
+    out_offset_ns_ += dev;
+    rt_baseline_ns_ = rt_minus_mono_ns;
+    RCLCPP_WARN(rclcpp::get_logger("soft_anchor_tracker"),
+                "NTP clock step detected (%+.3f s): acquisition-mode "
+                "output-domain offset re-anchored immediately",
+                static_cast<double>(dev) / 1e9);
+}
+
+int64_t SoftAnchorTracker::lock_to_out_offset_ns() const
+{
+    std::lock_guard<std::mutex> lock(mtx_);
+    return out_offset_ns_;
+}
+
 bool SoftAnchorTracker::fsync_mode() const
 {
     std::lock_guard<std::mutex> lock(mtx_);
     return mode_ == Mode::kFsync;
+}
+
+uint64_t SoftAnchorTracker::toOutDomain(uint64_t lock_ns) const
+{
+    // 平移非正 = 域配错或时间线极小：按丢弃哨兵 0 处理（防 uint 回绕）
+    const int64_t out = static_cast<int64_t>(lock_ns) + out_offset_ns_;
+    return out > 0 ? static_cast<uint64_t>(out) : 0;
 }
 
 }  // namespace imu_sensor

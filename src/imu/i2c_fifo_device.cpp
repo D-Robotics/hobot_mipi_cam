@@ -14,9 +14,12 @@
 
 #include "i2c_fifo_device.hpp"
 
+#include <dirent.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -42,8 +45,8 @@ uint64_t steadyClockNs()
             .count());
 }
 
-/// FIFO 读取完成时刻（CLOCK_REALTIME，ns）——采集时刻时间戳的锚点，
-/// 与 event 路径 ev.time 同域
+// CLOCK_REALTIME 墙钟（NTP 可步进域）——NTP 步进监测采样用（须先取
+// MONO 再取 RT，见 note_rt_offset_sample 的次序约定）
 uint64_t realtimeClockNs()
 {
     struct timespec ts;
@@ -94,6 +97,31 @@ bool softResetAndProbeAgain(uint8_t bus, uint8_t addr)
     return true;
 }
 
+// 总线探测：枚举 /dev/i2c-N 设备节点（数字升序）。板上实际有哪些
+// adapter 由设备树/驱动决定——只探测真实存在的节点，不按固定范围猜
+std::vector<int> probeI2cBuses()
+{
+    std::vector<int> buses;
+    DIR *dir = opendir("/dev");
+    if (dir == nullptr) return buses;
+
+    while (const dirent *ent = readdir(dir)) {
+        const char *name = ent->d_name;
+        if (strncmp(name, "i2c-", 4) != 0) continue;
+        bool digits = name[4] != '\0';   // "i2c-" 裸名不带编号，排除
+        for (const char *p = name + 4; *p != '\0'; ++p) {
+            if (std::isdigit(static_cast<unsigned char>(*p)) == 0) {
+                digits = false;
+                break;
+            }
+        }
+        if (digits) buses.push_back(atoi(name + 4));
+    }
+    closedir(dir);
+    std::sort(buses.begin(), buses.end());
+    return buses;
+}
+
 }  // namespace
 
 i2c_fifo_device::~i2c_fifo_device()
@@ -110,7 +138,7 @@ void i2c_fifo_device::set_config(const I2cImuConfig &cfg)
 
 int i2c_fifo_device::set_path(std::vector<DeviceInfo_T> &dev_info)
 {
-    // 接口桩：I2C 后端的 bus/addr 经 set_config 配置（init 前生效），
+    // 接口桩：I2C 后端的 bus/addr 由 init 内 scanAndOpen 对具体设备探测，
     // 接受并忽略 ImuManager 传入的探测信息以维持 imu_base 契约。
     (void)dev_info;
     return 0;
@@ -118,12 +146,24 @@ int i2c_fifo_device::set_path(std::vector<DeviceInfo_T> &dev_info)
 
 int i2c_fifo_device::scanAndOpen()
 {
-    const std::vector<int> buses =
-        (cfg_.bus >= 0) ? std::vector<int>{cfg_.bus}
-                        : std::vector<int>{0, 1, 2, 3, 4, 5, 6};
-    const std::vector<int> addrs =
-        (cfg_.addr > 0) ? std::vector<int>{cfg_.addr}
-                        : std::vector<int>{0x68, 0x69};
+    // 总线/地址不配置：对具体设备探测——枚举 /dev/i2c-N 得到实际存在的
+    // 总线 × ICM 系列常见地址 {0x68, 0x69}
+    const std::vector<int> buses = probeI2cBuses();
+    if (buses.empty()) {
+        RCLCPP_ERROR(rclcpp::get_logger("i2c_fifo_device"),
+                     "no i2c adapter under /dev (i2c-dev or driver not loaded?), "
+                     "cannot probe IMU");
+        return -1;
+    }
+    std::string bus_list;
+    for (int bus : buses) {
+        if (!bus_list.empty()) bus_list += ",";
+        bus_list += std::to_string(bus);
+    }
+    RCLCPP_INFO(rclcpp::get_logger("i2c_fifo_device"),
+                "probing i2c buses [ %s ] x addrs 0x68/0x69 for IMU",
+                bus_list.c_str());
+    const std::vector<int> addrs{0x68, 0x69};
 
     for (int bus : buses) {
         for (int addr : addrs) {
@@ -161,9 +201,9 @@ int i2c_fifo_device::scanAndOpen()
         }
     }
     RCLCPP_WARN(rclcpp::get_logger("i2c_fifo_device"),
-                "no supported IMU found on i2c buses %s, addrs %s",
-                cfg_.bus >= 0 ? std::to_string(cfg_.bus).c_str() : "0..6",
-                cfg_.addr > 0 ? std::to_string(cfg_.addr).c_str() : "0x68/0x69");
+                "no supported IMU found on probed i2c buses [ %s ], "
+                "addrs 0x68/0x69",
+                bus_list.c_str());
     return -1;
 }
 
@@ -226,6 +266,8 @@ int i2c_fifo_device::init()
     tc.master_cycle_ns = cfg_.master_cycle_ns;
     tc.nominal_period_ns =
         1000000000ULL / static_cast<uint64_t>(resolved_odr_hz_);
+    tc.out_offset_seed_ns = cfg_.out_offset_seed_ns;
+    tc.out_domain_realtime = cfg_.out_domain_realtime;
     tracker_ = std::make_unique<SoftAnchorTracker>(tc);
 
     if (imu_->start() != dsc::Status::Ok) {   // stream-to-FIFO
@@ -329,7 +371,8 @@ void i2c_fifo_device::pollThread()
             continue;
         }
 
-        // SDK 启动握手（imu_sync_mode=sdk，cfg.fsync_handshake）：等"末包带
+        // SDK 启动握手（cfg.fsync_handshake，lpwm_enable=true 时置位）：
+        // 等"末包带
         // FSYNC 的批"（SDK imu_thread_func 的 camera_released 判定）才放行
         // 相机。握手完成前的批（含触发放行的这批）全部丢弃——保证首个
         // FSYNC 早于首个 master（inner 首个 FSYNC 分支的 sample_count 除法
@@ -353,14 +396,26 @@ void i2c_fifo_device::pollThread()
             continue;
         }
 
-        // 采集时刻模式：本批读取完成时刻为时间戳锚（最新样本=读取时刻，
-        // 更早样本按周期回推）；周期由 tracker 按读取区间实测收敛。
-        // FSYNC 模式（LPWM 已启动）逐包走 tracker 的 SDK 锁相路径。
-        const uint64_t t_read_ns = realtimeClockNs();
+        // 采集时刻模式：本批读取完成时刻（CLOCK_MONOTONIC，锁相域）为时间
+        // 戳锚（最新样本=读取时刻，更早样本批内按周期回推）；周期由
+        // tracker 按读取区间实测收敛。FSYNC 模式（LPWM 已启动）逐包走
+        // tracker 的 SDK 锁相路径。输出域换算偏移按批取一次快照（批内
+        // 帧粒度一致）；REALTIME 输出域时批间顺带监测 NTP 步进
+        const uint64_t t_read_ns = steadyClockNs();
         const bool fsync_before = tracker_->fsync_mode();
         uint64_t acq_period_ns = 0;
+        int64_t acq_out_offset_ns = 0;
         if (!fsync_before) {
             acq_period_ns = tracker_->note_read_batch(t_read_ns, n);
+            if (cfg_.out_domain_realtime) {
+                // 先取 MONO 再取 RT：若步进恰落在两读之间，测得值仍是新纪
+                // 元换算值（RT 在后读到的是步进后时钟），无单样本假阳性
+                const int64_t rt_minus_mono =
+                    static_cast<int64_t>(realtimeClockNs()) -
+                    static_cast<int64_t>(steadyClockNs());
+                tracker_->note_rt_offset_sample(rt_minus_mono);
+            }
+            acq_out_offset_ns = tracker_->lock_to_out_offset_ns();
         }
 
         for (std::size_t i = 0; i < n; ++i) {
@@ -385,9 +440,17 @@ void i2c_fifo_device::pollThread()
                 ts = tracker_->get_slave_timestamp(true, &delta_ns);
                 if (ts == 0) continue;
             } else {
-                // LPWM 未启动（无 FSYNC）：采集时刻时间戳
-                ts = t_read_ns - (n - 1 - i) * acq_period_ns;
+                // LPWM 未启动（无 FSYNC）：采集时刻时间戳。锁相域回推后加
+                // 输出域偏移；int64 运算防 uint 回绕，非正按丢弃哨兵处理
+                const int64_t ts_i =
+                    static_cast<int64_t>(t_read_ns) -
+                    static_cast<int64_t>((n - 1 - i) * acq_period_ns) +
+                    acq_out_offset_ns;
+                if (ts_i > 0) {
+                    ts = static_cast<uint64_t>(ts_i);
+                }
             }
+            if (ts == 0) continue;              // 丢弃哨兵（含域换算异常）
             if (ts <= group_delay_ns_) continue;   // SDK 同款守卫
 
             ImuData_T d{};
@@ -426,13 +489,14 @@ int i2c_fifo_device::read_data(ImuData_T *imu_data)
     return 0;
 }
 
-void i2c_fifo_device::update_master_timestamp_ns(uint64_t ts)
+void i2c_fifo_device::update_master_timestamp_ns(uint64_t lock_ts,
+                                                 uint64_t out_ts)
 {
     if (!tracker_) return;
-    // 返回 true = 时间线重锚（相机重启/回退/离群）→ 清空软件队列
-    if (tracker_->update_master_timestamp_ns(ts)) {
-        flushQueue();
-    }
+    // 双域喂入：锁相环只吃 lock_ts（NTP 免疫），offset 逐帧实测换算到
+    // 输出域。NTP 步进只改变 offset，不触碰锁相环，无需（也不会）触发
+    // flush——已入队样本保留入队时刻纪元，与图像流步进边界的帧行为一致
+    tracker_->update_master_timestamp_ns(lock_ts, out_ts);
 }
 
 int i2c_fifo_device::deinit()

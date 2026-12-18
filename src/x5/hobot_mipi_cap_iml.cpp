@@ -520,16 +520,6 @@ int HobotMipiCapIml::stop() {
   return 0;
 }
 
-// LPWM 触发沿时间戳（ns）；trig_tv 无效（全 0，LPWM 未使能/无外触发）时返回 0。
-// camera-IMU 时间同步（imu_sync_mode=sdk）用它作为 master 时基喂 IMU 跟踪器
-static uint64_t trigTvToNs(const struct timeval &tv) {
-	if (tv.tv_sec == 0 && tv.tv_usec == 0) {
-		return 0;
-	}
-	return static_cast<uint64_t>(tv.tv_sec) * 1000000000ULL +
-	       static_cast<uint64_t>(tv.tv_usec) * 1000ULL;
-}
-
 // camera-IMU 时间同步：注册主码流帧时间戳钩子。
 // 注册发生在 start() 之后（multiFrameTask 已在运行），以互斥保护；
 // 调用点先判空再锁，稳态零开销。
@@ -620,40 +610,47 @@ int HobotMipiCapIml::getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::
 	//*timestamp = out_img.info.tv.tv_sec * 1e9 + out_img.info.tv.tv_usec * 1e3;
 	struct timespec ts;
 	clock_gettime(CLOCK_REALTIME, &ts);
+	struct timespec upts;
+	clock_gettime(CLOCK_MONOTONIC, &upts);
+	uint64_t upts_ts_offset = (ts.tv_sec - upts.tv_sec) * 1e9 + (ts.tv_nsec - upts.tv_nsec);
+	uint64_t laps_ns = ts.tv_sec * 1e9 + ts.tv_nsec - out_img.info.sys_timestamps;
 
-	int32_t exposure_time = (out_img.info.tv.tv_sec - out_img.info.trig_tv.tv_sec) * 1e9 + 
-						(out_img.info.tv.tv_usec - out_img.info.trig_tv.tv_usec) * 1e3;  
 
-	if (out_img.info.trig_tv.tv_sec != 0 && 
+	uint64_t exposure_time = 8 * 1e6;  
+	if (cap_info_.lpwm_enable_ && out_img.info.trig_tv.tv_sec != 0 && 
 		out_img.info.trig_tv.tv_usec != 0) {
-		out_img.info.sys_timestamps -= exposure_time;
+		exposure_time = (out_img.info.tv.tv_sec - out_img.info.trig_tv.tv_sec) * 1e9 + 
+					(out_img.info.tv.tv_usec - out_img.info.trig_tv.tv_usec) * 1e3;  
+		//out_img.info.sys_timestamps -= exposure_time;
 	}
 
 	//  timestamps means kernel timestamp when the frame is obtained
 	//  sys_timestamps means kernel system timestamp when the frame is obtained
 	//  tv means hardware timestamp when the frame is obtained
 	//  trig_tv means hardware timestamp when the frame is triggered by the external trigger
-	struct timespec upts;
-	clock_gettime(CLOCK_MONOTONIC, &upts);
 	double timestamps = out_img.info.timestamps * 1e-9;
 	double sys_timestamps = out_img.info.sys_timestamps * 1e-9;
 	double hw_timestamp = out_img.info.tv.tv_sec + (double)out_img.info.tv.tv_usec * 1e-6;
 	double tri_timestamp = out_img.info.trig_tv.tv_sec + (double)out_img.info.trig_tv.tv_usec * 1e-6;
 	double current_ts =  ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 	double current_uptime_ts =  upts.tv_sec + (double)upts.tv_nsec * 1e-9;
+	
 
 	buff_ptr->frame_id = out_img.info.frame_id;
 	if ("realtime" == cap_info_.frame_ts_type_) {
-		buff_ptr->timestamp = out_img.info.sys_timestamps;
+		buff_ptr->timestamp = out_img.info.sys_timestamps - exposure_time / 2;
+		buff_ptr->master_out_ts_ns = out_img.info.sys_timestamps - exposure_time;
+
 	} else {
-		buff_ptr->timestamp = out_img.info.timestamps;
+		buff_ptr->timestamp = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time / 2;
+		buff_ptr->master_out_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time;
 	}
-	buff_ptr->trigger_ts_ns = trigTvToNs(out_img.info.trig_tv);
-						
+	buff_ptr->lock_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time;
+			
 	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
-			"capture a frame, handle: %llu, id: %d, timestamps: %f, current uptime: %f, sys_timestamps: %f, HW timestamp: %f, trig timestamp: %f,"
+			"capture a frame, handle: %llu, id: %d, timestamps: %f, current uptime: %f, upts_diff: %f, sys_timestamps: %f, HW timestamp: %f, trig timestamp: %f,"
 			"current timestamp: %f, laps ms: %fms, exposure_time: %fms.", 
-									handle, buff_ptr->frame_id, timestamps, current_uptime_ts, sys_timestamps, hw_timestamp, tri_timestamp,
+									handle, buff_ptr->frame_id, timestamps, current_uptime_ts, current_uptime_ts - timestamps, sys_timestamps, hw_timestamp, tri_timestamp,
 							current_ts, (current_ts - sys_timestamps) * 1e3, (double)exposure_time * 1e-6);
 
 	//std::cout << "getVnodeFrame--system time sec:" << tv.tv_sec << ", image time sec:" << out_img.info.tv.tv_sec
@@ -730,13 +727,14 @@ void HobotMipiCapIml::multiFrameTask() {
 					ret = getVnodeFrame(pipe_contex[i].stream_handle, 0, buff_ptr);
 					if (ret == 0) {
 						// camera-IMU 时间同步：主码流左目（pipe 0）每帧喂
-						// master 时间戳（帧戳与 LPWM 触发沿两个载荷；
-										// imu_sync_mode=sdk 用 trig，soft 用帧戳）
+						// master 时间戳——第一载荷为 IMU master 域换算参考（
+						// 与第二载荷同一事件的输出域对应时刻），第二载荷为锁相域
+						//（NTP 免疫）帧戳；soft/sdk 模式一致
 						if (i == 0 && frame_ts_hook_) {
 							std::lock_guard<std::mutex> ts_hook_lk(frame_ts_hook_mtx_);
 							if (frame_ts_hook_) {
-								frame_ts_hook_(buff_ptr->timestamp,
-															buff_ptr->trigger_ts_ns);
+								frame_ts_hook_(buff_ptr->master_out_ts_ns,
+															buff_ptr->lock_ts_ns);
 							}
 						}
 						if (combine_flag_) {

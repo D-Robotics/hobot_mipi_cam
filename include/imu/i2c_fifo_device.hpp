@@ -34,21 +34,28 @@
 namespace imu_sensor
 {
 
-/// I2C FIFO 轮询后端配置（经 ImuManager::set_i2c_config 在 init_sensor 前传入）
+/// I2C FIFO 轮询后端配置（经 ImuManager::set_i2c_config 在 init_sensor 前传入）。
+/// 总线/地址不配置：init 时对具体设备探测（枚举 /dev/i2c-N × addr {0x68,0x69}）
 struct I2cImuConfig {
-  int bus = -1;               ///< imu_i2c_bus；-1 = 自动扫 {0..6}
-  int addr = -1;              ///< imu_i2c_addr；-1 = 试 {0x68, 0x69}
   int odr_hz = 0;             ///< 来自 imu_sample_rate；0 = 默认 200
   uint16_t accel_fsr_g = 16;  ///< 与 event 路径量程一致（跨通路可比）
   uint16_t gyro_fsr_dps = 2000;
   uint8_t bw_sel = 1;
   /// VIN 帧周期 ns：(1000000U/max(framerate,sub_framerate))*1000U 整µs 截断
   uint32_t master_cycle_ns = 0;
-  /// SDK 启动握手（imu_sync_mode=sdk，对齐 SDK imu_thread_func 的
+  /// SDK 启动握手（lpwm_enable=true 时置位，对齐 SDK imu_thread_func 的
   /// camera_released）：读到"末包带 FSYNC 的批"前丢弃所有批并经
   /// handshake_done_cb 通知（节点以此放行相机 start）。握手保证首个
   /// FSYNC 早于首个 master（inner tracker 首个 FSYNC 分支的除零防护）
   bool fsync_handshake = false;
+  /// 锁相域→输出域换算偏移初值（ns）：采集时刻模式首个 master 帧之前
+  /// 的 IMU 戳换算后端自管（种子 + 批间 NTP 步进监测，见
+  /// SoftAnchorTracker::note_rt_offset_sample）；节点仅按 frame_ts_type
+  /// 提供 realtime 域标记与初值种子
+  int64_t out_offset_seed_ns = 0;
+  /// 输出域是否 REALTIME（frame_ts_type=realtime）：采集时刻模式据此
+  /// 启用批间 NTP 校时步进监测
+  bool out_domain_realtime = false;
 };
 
 /**
@@ -56,12 +63,16 @@ struct I2cImuConfig {
  *
  * 适用场景：内核 inv_icm42688 驱动未注册/未 probe（无 DRDY 中断线）的板子。
  * 经 /dev/i2c-N 以 1ms 节拍轮询 ICM 系列 IMU 的硬件 FIFO（stream-to-FIFO，
- * 批量 ≤128 包/次）。时间戳两级：
- *  - LPWM 未启动（无 FSYNC 包，默认）：采集时刻时间戳——本批最新样本取
- *    FIFO 读取完成时刻（CLOCK_REALTIME，与 event 路径 ev.time 同域），批内
- *    更早样本按采样周期回推；周期按读取区间实测收敛。不依赖相机帧。
+ * 批量 ≤128 包/次）。时间戳双域 + 两级：
+ *  - 锁相域 = CLOCK_MONOTONIC 系内核时钟（NTP 免疫），输出域 = 图像
+ *    帧戳域（frame_ts_type）；逐帧实测 (out−lock) 偏移换算（见
+ *    SoftAnchorTracker），NTP 校时对锁相环零影响
+ *  - LPWM 未启动（无 FSYNC 包，默认）：采集时刻时间戳——本批最新样本
+ *    取 FIFO 读取完成时刻（CLOCK_MONOTONIC，锁相域）+ 当前输出域偏移，
+ *    批内更早样本按采样周期回推；周期按读取区间实测收敛。不依赖相机帧。
  *  - LPWM 已启动且接到 IMU FSYNC（FIFO 出现 FSYNC 包）：自动升级为 SDK
- *    全锁相模式，master 为主码流（双目取左目）帧时间戳。
+ *    全锁相模式，master 为主码流（双目取左目）锁相域帧时间戳（内核
+ *    mono / LPWM 触发沿），输出加偏移落到图像戳域。
  *
  * 线程模型与契约对齐 event_device：
  *  - 内部 1ms 轮询线程（生产者）：I2C 读 → 时间戳 → 单位换算 →
@@ -109,8 +120,10 @@ class i2c_fifo_device : public imu_base {
     handshake_done_.store(true, std::memory_order_release);
   }
 
-  /// 采集线程每帧调用，喂 master（相机帧）时间戳；内部处理重锚后的队列清空
-  void update_master_timestamp_ns(uint64_t ts);
+  /// 采集线程每帧调用，喂 master（相机帧）时间戳：
+  /// lock_ts = 锁相域（NTP 免疫）帧戳，out_ts = 输出域（图像发布域）帧戳，
+  /// 两者为同一帧事件的两域测量。offset 逐帧实测，锁相环只吃 lock_ts
+  void update_master_timestamp_ns(uint64_t lock_ts, uint64_t out_ts);
 
   const char *model_name() const { return model_name_.c_str(); }
   int resolved_bus() const { return resolved_bus_; }
@@ -121,7 +134,7 @@ class i2c_fifo_device : public imu_base {
 
  private:
   void pollThread();
-  int scanAndOpen();       // 总线/地址扫描 + 驱动绑定守卫 + WHO_AM_I 探测
+  int scanAndOpen();       // 总线/地址探测（/dev/i2c-N × 0x68/0x69）+ 驱动绑定守卫 + WHO_AM_I
   int configureSensor();   // ImuConfig → init()（ODR 兜底）+ 群延迟（start 前读）
   void flushQueue();       // 时间线重置后清空软件队列
   void pushSample(const ImuData_T &sample);

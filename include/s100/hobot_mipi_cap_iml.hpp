@@ -162,7 +162,8 @@ class HobotMipiCapIml : public HobotMipiCap {
   std::shared_ptr<VideoBuffer> getFrame(std::string channel);
 
   // camera-IMU 时间同步：主码流（双目取左目/pipe 0）每帧的
-  // VideoBuffer::timestamp + trigger_ts_ns（LPWM 触发沿，无效为 0）钩子。
+  // VideoBuffer::timestamp（输出域帧戳）+ lock_ts_ns（锁相域/NTP 免疫帧戳：
+  // LPWM 触发沿优先，退回内核 mono）钩子。
   // 须在 start() 之后注册（采集线程已在运行，内部以注册互斥保护）。
   void setFrameTsHook(
       std::function<void(uint64_t /*frame_ts_ns*/, uint64_t /*trig_ts_ns*/)> hook) override;
@@ -253,7 +254,8 @@ class HobotMipiCapIml : public HobotMipiCap {
   std::vector<std::shared_ptr<DESERIAL_CONTEX_ST>> deserial_contex;
 
   // 主码流帧时间戳钩子（setFrameTsHook 注册；multiFrameTask 中 pipe 0/左目
-  // 主码流每帧调用，载荷=帧戳+LPWM 触发沿）。注册发生在 start() 之后、
+  // 主码流每帧调用，载荷=输出域帧戳+锁相域帧戳（见 VideoBuffer::lock_ts_ns）。
+  // 注册发生在 start() 之后、
   // 采集线程运行中，故需互斥。
   std::function<void(uint64_t, uint64_t)> frame_ts_hook_;
   std::mutex frame_ts_hook_mtx_;

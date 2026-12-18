@@ -137,28 +137,8 @@ MipiCamNode::MipiCamNode(const rclcpp::NodeOptions& node_options)
                 imu_sample_rate_);
     imu_sample_rate_ = 0;
   }
-  // I2C 兜底总线/地址：-1 = 自动扫（bus 0..6 × addr 0x68/0x69，
-  // 有内核驱动绑定的地址会跳过）
-  imu_i2c_bus_ = this->declare_parameter<int>("imu_i2c_bus", imu_i2c_bus_);
-  imu_i2c_addr_ = this->declare_parameter<int>("imu_i2c_addr", imu_i2c_addr_);
-  // IMU 启动/同步逻辑：soft（默认，相机先行 + 采集时刻时间戳起步、
-  // FSYNC 出现自动升级锁相）/ sdk（RDK-Stereo-Camera-SDK 的启动逻辑：
-  // IMU FIFO 先开流，等"末包带 FSYNC 的批"握手后才 start 相机，
-  // master 时基 = LPWM 触发沿。仅对 I2C 后端生效；握手 2s 超时回落 soft）
-  imu_sync_mode_ = this->declare_parameter<std::string>("imu_sync_mode", "soft");
-  if (imu_sync_mode_ != "soft" && imu_sync_mode_ != "sdk") {
-    RCLCPP_WARN(this->get_logger(),
-                "invalid imu_sync_mode '%s' (expect soft|sdk), fall back to soft",
-                imu_sync_mode_.c_str());
-    imu_sync_mode_ = "soft";
-  }
-  imu_sdk_mode_ = (imu_sync_mode_ == "sdk");
-  if (imu_sdk_mode_ && !nodePare_->lpwm_enable_) {
-    RCLCPP_WARN(this->get_logger(),
-                "imu_sync_mode=sdk expects lpwm_enable=true: without LPWM "
-                "there is no FSYNC, the handshake will time out and fall "
-                "back to soft mode");
-  }
+  // I2C 兜底通路的总线/地址不配置：后端 init 时对具体设备探测
+  // （枚举 /dev/i2c-N × addr 0x68/0x69，有内核驱动绑定的地址会跳过）
   this->get_parameter<double>("cal_alpha", nodePare_->cal_alpha_);
   this->get_parameter<int>("stream_mode", nodePare_->stream_mode_);
   this->get_parameter<bool>("sub_stream_enable", nodePare_->sub_stream_enable_);
@@ -258,7 +238,6 @@ MipiCamNode::MipiCamNode(const rclcpp::NodeOptions& node_options)
     "\n                  lpwm_enable: %s" \
     "\n                   gdc_enable: %s" \
     "\n                frame_ts_type: %s" \
-    "\n                imu_sync_mode: %s" \
     "\n                     frame_id: %s" \
     "\n                    link_type: %d" \
     "\n                    link_port: %d" \
@@ -291,7 +270,6 @@ MipiCamNode::MipiCamNode(const rclcpp::NodeOptions& node_options)
               (nodePare_->lpwm_enable_ ? "true" : "false"),
               (nodePare_->gdc_enable_ ? "true" : "false"),
               nodePare_->frame_ts_type_.c_str(),
-              imu_sync_mode_.c_str(),
               frame_id_.c_str(),
               nodePare_->link_type_,
               nodePare_->link_port_,
@@ -543,21 +521,21 @@ void MipiCamNode::init() {
   }
 
   // ---- IMU 先于相机 start 初始化 ----
-  // imu_sync_mode=sdk 需要 SDK 的启动顺序（dstereo_cam.cpp dsc_start）：
-  // IMU FIFO 先开流，等"末包带 FSYNC 的批"握手后才 start 相机（保证首个
-  // FSYNC 早于首个 master + LPWM 起振前的无锚数据不进队列）。soft 模式下
-  // 相机 start 顺延到 IMU init 之后（发布线程以 isCapturing 为门，行为等价）
+  // lpwm_enable=true（LPWM 真实使能，FSYNC 存在）时采用 SDK 的启动顺序
+  // （dstereo_cam.cpp dsc_start）：IMU FIFO 先开流，等"末包带 FSYNC 的批"
+  // 握手后才 start 相机（保证首个 FSYNC 早于首个 master + LPWM 起振前的
+  // 无锚数据不进队列）。lpwm_enable=false（无 FSYNC）时不做握手，相机
+  // start 仅顺延到 IMU init 之后（发布线程以 isCapturing 为门，行为等价）
 
   imu_manager_ = std::make_shared<imu_sensor::ImuManager>();
   imu_manager_->set_sample_rate(imu_sample_rate_);    // 须在 init_sensor 前配置
   // I2C 兜底后端配置（须在 init_sensor 前）：master 周期取 VIN 实际出帧率
   // max(framerate, sub_framerate)（底层 VIN 以 max 出帧），整µs 截断（同
-  // vin.c LPWM 与 SDK tracker 的约定）
-  bool handshake_done = true;   // sdk 模式的 FSYNC 握手结果（soft 恒成功）
+  // vin.c LPWM 与 SDK tracker 的约定）。FSYNC 启动握手由 lpwm_enable 决定
+  // （LPWM 使能 = FSYNC 存在），握手 2s 超时自动回落采集时刻时间戳起步
+  const bool imu_fsync_startup = nodePare_->lpwm_enable_;
   {
     imu_sensor::I2cImuConfig i2c_cfg;
-    i2c_cfg.bus = imu_i2c_bus_;
-    i2c_cfg.addr = imu_i2c_addr_;
     i2c_cfg.odr_hz = imu_sample_rate_;
     int vin_fps = nodePare_->framerate_;
     if (nodePare_->sub_stream_enable_ && nodePare_->sub_framerate_ > vin_fps) {
@@ -571,11 +549,25 @@ void MipiCamNode::init() {
     }
     i2c_cfg.master_cycle_ns =
         (1000000U / static_cast<uint32_t>(vin_fps)) * 1000U;
-    i2c_cfg.fsync_handshake = imu_sdk_mode_;
+    i2c_cfg.fsync_handshake = imu_fsync_startup;
+    // REALTIME 输出域受 NTP 校时影响：采集时刻模式启用批间步进监测
+    // （sensor 域帧戳时钟独立于系统时钟，NTP 不影响，无需监测）
+    i2c_cfg.out_domain_realtime = nodePare_->frame_ts_type_ == "realtime";
+    // 双域换算种子（采集时刻模式首个 master 帧之前用）：realtime 域取当前
+    // REALTIME−MONOTONIC 采样，sensor 域为 0（lock==out）；首帧到达后被
+    // 逐帧实测的 (out−lock) 精确替换
+    if (nodePare_->frame_ts_type_ == "realtime") {
+      struct timespec rt, mono;
+      clock_gettime(CLOCK_REALTIME, &rt);
+      clock_gettime(CLOCK_MONOTONIC, &mono);
+      i2c_cfg.out_offset_seed_ns =
+          static_cast<int64_t>(rt.tv_sec - mono.tv_sec) * 1000000000LL +
+          static_cast<int64_t>(rt.tv_nsec - mono.tv_nsec);
+    }
     imu_manager_->set_i2c_config(i2c_cfg);
     // 握手完成回调（轮询线程触发，只做置位+notify，重活留给本线程）：
     // 握手后才 start 相机，master（LPWM 触发沿）必然晚于首个 FSYNC
-    if (imu_sdk_mode_) {
+    if (imu_fsync_startup) {
       imu_manager_->set_i2c_handshake_cb([this]() {
         {
           std::lock_guard<std::mutex> lk(imu_handshake_mtx_);
@@ -586,36 +578,35 @@ void MipiCamNode::init() {
     }
   }
   const bool imu_started = (0 == imu_manager_->init_sensor(imu_type_));
-  // sdk 模式的握手等待：仅 I2C 后端有 FSYNC 概念（event/IIO 为内核驱动
-  // 时间戳）；等不到 FSYNC（LPWM 未开/未接 FSYNC）超时回落 soft——节点
-  // 永不因握手失败退出
-  if (imu_started && imu_sdk_mode_) {
+  // FSYNC 启动握手的等待：仅 I2C 后端有 FSYNC 概念（event/IIO 为内核驱动
+  // 时间戳）；等不到 FSYNC（LPWM 未起振/未接 FSYNC）超时回落采集时刻
+  // 时间戳起步——节点永不因握手失败退出
+  if (imu_started && imu_fsync_startup) {
     if (!imu_manager_->isI2cBackend()) {
-      RCLCPP_WARN(this->get_logger(),
-                  "imu_sync_mode=sdk applies to the i2c backend only "
-                  "(current backend '%s'), running with the soft startup",
+      RCLCPP_INFO(this->get_logger(),
+                  "lpwm_enable FSYNC startup handshake applies to the i2c "
+                  "backend only (current backend '%s'), skipping",
                   imu_manager_->imu_backend_name().c_str());
     } else {
       constexpr auto kFsyncHandshakeTimeout =
           std::chrono::milliseconds(2000);
       std::unique_lock<std::mutex> lk(imu_handshake_mtx_);
-      handshake_done = imu_handshake_cv_.wait_for(
-          lk, kFsyncHandshakeTimeout, [this] { return imu_handshake_done_; });
-      if (handshake_done) {
+      if (imu_handshake_cv_.wait_for(
+              lk, kFsyncHandshakeTimeout, [this] { return imu_handshake_done_; })) {
         RCLCPP_WARN(this->get_logger(),
                     "IMU FSYNC handshake done, starting camera now "
                     "(SDK startup order)");
       } else {
-        imu_manager_->abandon_i2c_handshake();   // 停止丢批，回落 soft 行为
+        imu_manager_->abandon_i2c_handshake();   // 停止丢批，回落采集时刻时间戳
         RCLCPP_WARN(this->get_logger(),
                     "no IMU FSYNC within 2 s (LPWM not running or FSYNC not "
-                    "wired), falling back to soft startup: acquisition-time "
-                    "stamps, auto-upgrade to FSYNC lock if it appears later");
+                    "wired), falling back to acquisition-time stamps, "
+                    "auto-upgrade to FSYNC lock if it appears later");
       }
     }
   }
 
-  // start the camera（sdk 模式：握手后；soft 模式：立即）
+  // start the camera（lpwm 使能：握手后；否则：立即）
 
   if (0 != mipiCam_ptr_->start()) {
     RCLCPP_ERROR_ONCE(rclcpp::get_logger("mipi_node"),
@@ -654,37 +645,25 @@ void MipiCamNode::init() {
                 imu_type_.c_str(),
                 imu_type_.empty() ? ", auto detect: event->IIO->I2C" : ", forced");
     // I2C 后端：注册主码流帧时间戳钩子（采集层 multiFrameTask，主码流/双目
-    // 左目每帧，载荷=帧戳+LPWM 触发沿）。soft：LPWM 未启动时 IMU 时间戳=
-    // 采集时刻（CLOCK_REALTIME），FSYNC 出现自动升级锁相、master=帧戳；
-    // sdk（握手成功）：全程 FSYNC 锁相，master=LPWM 触发沿（SDK 语义）
-    if (imu_manager_->isI2cBackend() && mipiCam_ptr_) {
-      const bool sdk_master = imu_sdk_mode_ && handshake_done;
-      if (sdk_master) {
-        RCLCPP_WARN(this->get_logger(),
-                    "I2C IMU timestamps: SDK FSYNC phase-lock, master = "
-                    "LPWM trigger edge of the main stream");
-      } else {
-        RCLCPP_WARN(this->get_logger(),
-                    "I2C IMU timestamps: acquisition time (CLOCK_REALTIME) when "
-                    "no FSYNC/LPWM; camera-frame domain once FSYNC detected. "
-                    "Set frame_ts_type=realtime for image stamps on the same "
-                    "clock (current: '%s')",
-                    nodePare_->frame_ts_type_.c_str());
-      }
+    // 左目每帧）。双载荷：输出域帧戳（frame_ts_type_ 选域，与图像
+    // header.stamp 一致）+ 锁相域帧戳（NTP 免疫：LPWM 触发沿或内核 mono，
+    // 由采集层选择）。IMU 时间戳跟踪器在锁相域锁相，逐帧实测
+    // offset = out−lock 换算到输出域——NTP 校时（步进/slew）只进 offset，
+    // 锁相环免疫。lpwm 未使能时 IMU 戳=采集时刻（CLOCK_MONOTONIC+offset），
+    // FSYNC 出现自动升级锁相；lpwm 使能（握手成功）全程 FSYNC 锁相。
+    // 两种情况 IMU 戳域均与图像一致
+    if (imu_manager_->isI2cBackend() && mipiCam_ptr_ && imu_fsync_startup) {
+      RCLCPP_WARN(this->get_logger(),
+                  "I2C IMU timestamps: phase-locked in the NTP-immune domain "
+                  "(kernel mono / LPWM trigger edge), converted per frame to "
+                  "the image stamp domain (frame_ts_type '%s'); NTP steps and "
+                  "slew track through the conversion offset only",
+                  nodePare_->frame_ts_type_.c_str());
       mipiCam_ptr_->setFrameTsHook(
-          [this, sdk_master](uint64_t frame_ts, uint64_t trig_ts) {
-            if (!sdk_master || trig_ts != 0) {
-              imu_manager_->update_master_timestamp_ns(sdk_master ? trig_ts
-                                                                  : frame_ts);
-            } else {
-              // sdk 模式但该帧无 LPWM 触发沿（trig_tv 无效）：回落帧戳并
-              // 节流告警（偶发可容忍，持续出现说明 LPWM 未真正出沿）
-              RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(),
-                                    10000,
-                                    "no LPWM trigger edge on frame, feeding "
-                                    "frame timestamp to IMU tracker");
-              imu_manager_->update_master_timestamp_ns(frame_ts);
-            }
+          [this](uint64_t frame_ts, uint64_t lock_ts) {
+            // lock_ts==0：采集层未提供免疫域戳（平台未实现/无效）→ 退化为
+            // 输出域锁相（offset=0，NTP 步进由相位折叠按周期吸收）
+            imu_manager_->update_master_timestamp_ns(lock_ts, frame_ts);
           });
     }
     pub_imu_ = this->create_publisher<sensor_msgs::msg::Imu>("/imu_data", 10);

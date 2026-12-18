@@ -65,9 +65,11 @@ class ImuManager {
     }
   }
 
-  /// 喂 master（相机帧）时间戳给 I2C 后端的时间戳跟踪器；其他后端为 no-op。
-  /// 由采集层帧钩子（主码流/左目）每帧调用。
-  void update_master_timestamp_ns(uint64_t ts);
+  /// 喂 master（相机帧）时间戳给 I2C 后端的时间戳跟踪器；其他后端为
+  /// no-op。由采集层帧钩子（主码流/左目）每帧调用。双载荷：lock_ts 为
+  /// 锁相域（NTP 免疫）帧戳，out_ts 为输出域（图像发布域）帧戳——
+  /// 两者为同一帧事件的两域测量，offset 逐帧实测换算
+  void update_master_timestamp_ns(uint64_t lock_ts, uint64_t out_ts);
 
   /// 当前实际使用的后端名："event" / iio 族名 / "i2c:<model>"；未初始化为空
   const std::string &imu_backend_name() const { return backend_name_; }

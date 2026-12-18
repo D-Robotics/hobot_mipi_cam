@@ -212,9 +212,9 @@ int ImuManager::tryInitI2c() {
     return -1;
 }
 
-void ImuManager::update_master_timestamp_ns(uint64_t ts) {
+void ImuManager::update_master_timestamp_ns(uint64_t lock_ts, uint64_t out_ts) {
     if (i2c_handle_ != nullptr) {
-        i2c_handle_->update_master_timestamp_ns(ts);
+        i2c_handle_->update_master_timestamp_ns(lock_ts, out_ts);
     }
 }
 
@@ -368,8 +368,8 @@ std::shared_ptr<imu_base> ImuManager::createImuDevice(const std::string &dev_nam
     } else if (dev_name == "icm42688") {
         dev_ptr = std::make_shared<icm42688>();
     } else if (dev_name == kI2cSensorType) {
-        // 工厂对称分支：实际配置（bus/addr/odr/master_cycle）由
-        // tryInitI2c 经 set_config 注入，此路径仅在直接调用工厂时使用
+        // 工厂对称分支：实际配置（odr/master_cycle 等，bus/addr 由后端
+        // 探测）由 tryInitI2c 经 set_config 注入，此路径仅在直接调用工厂时使用
         auto dev = std::make_shared<i2c_fifo_device>();
         I2cImuConfig cfg = i2c_cfg_;
         if (cfg.odr_hz <= 0) {

@@ -80,11 +80,13 @@ class HobotMipiCap {
   virtual std::shared_ptr<VideoBuffer> getFrame(std::string channel) = 0;
 
   // 注册主码流帧时间戳钩子（camera-IMU 时间同步用）。默认 no-op，
-  // S100 的 HobotMipiCapIml 覆写：主码流（双目取左目/pipe 0）每帧以
-  // VideoBuffer::timestamp 与 VideoBuffer::trigger_ts_ns（LPWM 触发沿，
-  // 无效为 0）调用。须在 start() 之后注册。
+  // S100/X5 的 HobotMipiCapIml 覆写：主码流（双目取左目/pipe 0）每帧以
+  // VideoBuffer::timestamp（输出域帧戳，按 frame_ts_type_ 选域）与
+  // VideoBuffer::lock_ts_ns（锁相域/NTP 免疫帧戳：内核 mono 帧戳或 LPWM
+  // 触发沿；0 = 未提供）调用。须在 start() 之后注册。
   virtual void setFrameTsHook(
-      std::function<void(uint64_t /*frame_ts_ns*/, uint64_t /*trig_ts_ns*/)> hook) {
+      std::function<void(uint64_t /*frame_ts_ns(输出域)*/,
+                         uint64_t /*lock_ts_ns(NTP免疫锁相域, 0=未提供)*/)> hook) {
     (void)hook;
   }
 

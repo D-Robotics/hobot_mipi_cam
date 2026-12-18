@@ -173,7 +173,8 @@ class HobotMipiCapIml : public HobotMipiCap {
   std::vector<pipe_contex_t> pipe_contex;
 
   // 主码流帧时间戳钩子（setFrameTsHook 注册；multiFrameTask 中 pipe 0/左目
-  // 主码流每帧调用，载荷=帧戳+LPWM 触发沿）。注册发生在 start() 之后、
+  // 主码流每帧调用，载荷=输出域帧戳+锁相域帧戳（LPWM 触发沿优先，
+  // 退回内核 mono，见 VideoBuffer::lock_ts_ns）。注册发生在 start() 之后、
   // 采集线程运行中，故需互斥。
   std::function<void(uint64_t, uint64_t)> frame_ts_hook_;
   std::mutex frame_ts_hook_mtx_;
