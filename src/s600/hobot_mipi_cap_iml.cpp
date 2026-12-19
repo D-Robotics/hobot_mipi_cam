@@ -97,11 +97,59 @@ int HobotMipiCapIml::initEnv() {
 int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
   cap_info_ = info;
   memset(pym_hw_used_, 0, sizeof(pym_hw_used_));
+  int ret;
   if (cap_info_.link_type_ == 1) {
-	return gsml_init(info);
+	ret = gsml_init(info);
+	ERR_CON_EQ(ret, 0);
   } else {
-	return mipi_init(info);
-  }return 0;
+	ret = mipi_init(info);
+	ERR_CON_EQ(ret, 0);
+  }
+
+  // 码流/同步线程在 init 创建（对齐 X5）：取数线程在同步门上等待
+  // start() 完成（见 vflow_start_cv_），避免 select 对未启动的 vflow
+  // 空转超时
+  started_ = true;
+  if (!pipe_contex.empty()) {
+	for(auto contex : pipe_contex) {
+		auto que_manger = std::make_shared<BuffQueueManage>();
+		que_manger->creat_buff(5);
+		v_buff_que_manger_.push_back(que_manger);
+	}
+	combine_buff_que_manger_ = std::make_shared<BuffQueueManage>();
+	combine_buff_que_manger_->creat_buff(5);
+	task_.emplace_back(std::make_shared<std::thread>(std::bind(&HobotMipiCapIml::multiFrameTask, this)));
+	// GDC→PYM2(M2M)桥接线程(每pipe独立,避免sendframe阻塞串行化)：任一pipe启用PYM+GDC+PYM流程时启动
+	for (int i = 0; i < (int)pipe_contex.size(); i++) {
+		auto contex = pipe_contex[i];
+		if (contex->pym_post_valid && contex->pym_post_src_handle) {
+			task_.emplace_back(std::make_shared<std::thread>(
+				std::bind(&HobotMipiCapIml::gdcToPymBridgeTask, this, i)));
+		}
+	}
+	if (combine_flag_) {
+		for(auto contex : pipe_contex) {
+			v_frame_que_.push_back(std::make_shared<FrameQueue>());
+		}
+		task_.emplace_back(std::make_shared<std::thread>(std::bind(&HobotMipiCapIml::sync_task, this)));
+	}
+	if (cap_info_.sub_stream_enable_ == true) {
+		for(auto contex : pipe_contex) {
+			auto que_manger = std::make_shared<BuffQueueManage>();
+			que_manger->creat_buff(5);
+			v_sub_buff_que_manger_.push_back(que_manger);
+		}
+		sub_combine_buff_que_manger_ = std::make_shared<BuffQueueManage>();
+		sub_combine_buff_que_manger_->creat_buff(5);
+		if (combine_flag_) {
+			for(auto contex : pipe_contex) {
+				v_sub_frame_que_.push_back(std::make_shared<FrameQueue>());
+			}
+			task_.emplace_back(std::make_shared<std::thread>(std::bind(&HobotMipiCapIml::sub_sync_task, this)));
+		}
+	}
+  }
+	return 0;
 }
 
 int HobotMipiCapIml::mipi_init(MIPI_CAP_INFO_ST &info) {
@@ -694,7 +742,6 @@ int HobotMipiCapIml::gsml_init(MIPI_CAP_INFO_ST &info) {
 		cal_cam_info_sub_ = cam_info_;
 	}
 	m_inited_ = true;
-  
 	return ret;
   }
   
@@ -783,7 +830,21 @@ int HobotMipiCapIml::deInit() {
   int i = 0;
   if (m_inited_) {
 	m_inited_ = false;
-	
+
+	// init() 创建的码流获取线程：未 start() 即 deInit 时仍在同步门等待——
+	// 唤醒并 join（wrapper 保证 deInit 前先 stop，正常路径 task_ 已清空，
+	// 此处为兜底；sync_task/sub_sync_task 随 stop() 生命周期退出）
+	{
+		std::lock_guard<std::mutex> lk(vflow_start_mtx_);
+		started_ = false;
+		vflow_started_ = false;
+	}
+	vflow_start_cv_.notify_all();
+	for (auto task : task_) {
+		task->join();
+	}
+	task_.clear();
+
 	for(auto contex : pipe_contex) {
 		hbn_camera_destroy(contex->cam_fd);
 		hbn_vflow_destroy(contex->vflow_fd);
@@ -827,46 +888,13 @@ int HobotMipiCapIml::start() {
       contex->pym_node_handle, contex->gdc_node_handle, contex->gdc_init_valid,
       contex->gdc_node_handle_r, contex->gdc_init_valid_r, contex->stream_handle, contex->stream_group);
   }
-  started_ = true;
-  if (!pipe_contex.empty()) {
-	for(auto contex : pipe_contex) {
-		auto que_manger = std::make_shared<BuffQueueManage>();
-		que_manger->creat_buff(5);
-		v_buff_que_manger_.push_back(que_manger);
-	}
-	combine_buff_que_manger_ = std::make_shared<BuffQueueManage>();
-	combine_buff_que_manger_->creat_buff(5);
-	task_.emplace_back(std::make_shared<std::thread>(std::bind(&HobotMipiCapIml::multiFrameTask, this)));
-	// GDC→PYM2(M2M)桥接线程(每pipe独立,避免sendframe阻塞串行化)：任一pipe启用PYM+GDC+PYM流程时启动
-	for (int i = 0; i < (int)pipe_contex.size(); i++) {
-		auto contex = pipe_contex[i];
-		if (contex->pym_post_valid && contex->pym_post_src_handle) {
-			task_.emplace_back(std::make_shared<std::thread>(
-				std::bind(&HobotMipiCapIml::gdcToPymBridgeTask, this, i)));
-		}
-	}
-	if (combine_flag_) {
-		for(auto contex : pipe_contex) {
-			v_frame_que_.push_back(std::make_shared<FrameQueue>());
-		}
-		task_.emplace_back(std::make_shared<std::thread>(std::bind(&HobotMipiCapIml::sync_task, this)));
-	}
-	if (cap_info_.sub_stream_enable_ == true) {
-		for(auto contex : pipe_contex) {
-			auto que_manger = std::make_shared<BuffQueueManage>();
-			que_manger->creat_buff(5);
-			v_sub_buff_que_manger_.push_back(que_manger);
-		}
-		sub_combine_buff_que_manger_ = std::make_shared<BuffQueueManage>();
-		sub_combine_buff_que_manger_->creat_buff(5);
-		if (combine_flag_) {
-			for(auto contex : pipe_contex) {
-				v_sub_frame_que_.push_back(std::make_shared<FrameQueue>());
-			}
-			task_.emplace_back(std::make_shared<std::thread>(std::bind(&HobotMipiCapIml::sub_sync_task, this)));
-		}
-	}
+  // vflow 已真正启动：放行 init() 中创建的码流获取线程
+  // （multiFrameTask/gdcToPymBridgeTask 在 vflow_start_cv_ 上等待）
+  {
+	std::lock_guard<std::mutex> lk(vflow_start_mtx_);
+	vflow_started_ = true;
   }
+  vflow_start_cv_.notify_all();
   return 0;
 }
 
@@ -877,12 +905,18 @@ int HobotMipiCapIml::stop() {
       "x5 camera isn't started");
     return -1;
   }
-  started_ = false;
+  // 同步门一并关闭并唤醒：等待 start() 放行的取数线程直接退出（started_
+  // 的写在 vflow_start_mtx_ 内，与等待谓词无竞态）
+  {
+	std::lock_guard<std::mutex> lk(vflow_start_mtx_);
+	started_ = false;
+	vflow_started_ = false;
+  }
+  vflow_start_cv_.notify_all();
   for (auto task : task_) {
     task->join();
   }
   task_.clear();
-  started_ = false;
   for(auto contex : pipe_contex){
     ret = hbn_vflow_stop(contex->vflow_fd);
     ERR_CON_EQ(ret, 0);
@@ -1011,38 +1045,48 @@ int HobotMipiCapIml::getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::
 	//*timestamp = out_img.info.tv.tv_sec * 1e9 + out_img.info.tv.tv_usec * 1e3;
 	struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
-	double sys_timestamps = ts.tv_sec * 1e9 + ts.tv_nsec;
+	struct timespec upts;
+	clock_gettime(CLOCK_MONOTONIC, &upts);
+	uint64_t upts_ts_offset = (ts.tv_sec - upts.tv_sec) * 1e9 + (ts.tv_nsec - upts.tv_nsec);
+	uint64_t laps_ns = ts.tv_sec * 1e9 + ts.tv_nsec - out_img.info.sys_timestamps;
  
-    int32_t exposure_time = (out_img.info.tv.tv_sec - out_img.info.trig_tv.tv_sec) * 1e9 + 
+
+	uint64_t exposure_time = 8 * 1e6;  
+	if (cap_info_.lpwm_enable_ && out_img.info.trig_tv.tv_sec != 0 && 
+		out_img.info.trig_tv.tv_usec != 0) {
+		exposure_time = (out_img.info.tv.tv_sec - out_img.info.trig_tv.tv_sec) * 1e9 + 
                           (out_img.info.tv.tv_usec - out_img.info.trig_tv.tv_usec) * 1e3;  
 
-//   if (out_img.info.trig_tv.tv_sec != 0 && 
-//       out_img.info.trig_tv.tv_usec != 0) {
-//       out_img.info.sys_timestamps -= exposure_time;
-//   }
+	}
   
   //  timestamps means kernel timestamp when the frame is obtained
   //  sys_timestamps means kernel system timestamp when the frame is obtained
   //  tv means hardware timestamp when the frame is obtained
   //  trig_tv means hardware timestamp when the frame is triggered by the external trigger
   double timestamps = out_img.info.timestamps * 1e-9;
-  // double sys_timestamps = out_img.info.sys_timestamps * 1e-9;
+	double sys_timestamps = out_img.info.sys_timestamps * 1e-9;
   double hw_timestamp = out_img.info.tv.tv_sec + (double)out_img.info.tv.tv_usec * 1e-6;
   double tri_timestamp = out_img.info.trig_tv.tv_sec + (double)out_img.info.trig_tv.tv_usec * 1e-6;
   double current_ts =  ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+	double current_uptime_ts =  upts.tv_sec + (double)upts.tv_nsec * 1e-9;
+	
   
   buff_ptr->frame_id = out_img.info.frame_id;
   if ("realtime" == cap_info_.frame_ts_type_) {
-	buff_ptr->timestamp = sys_timestamps;
+		buff_ptr->timestamp = out_img.info.sys_timestamps - exposure_time / 2;
+		buff_ptr->master_out_ts_ns = out_img.info.sys_timestamps - exposure_time;
+
   } else {
-	buff_ptr->timestamp = out_img.info.timestamps;
+		buff_ptr->timestamp = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time / 2;
+		buff_ptr->master_out_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time;
   }
+	buff_ptr->lock_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time;
                           
-  RCLCPP_DEBUG(rclcpp::get_logger("mipi_cap"),
-            "capture a frame, handle: %llu, id: %d, timestamps: %f, sys_timestamps: %f, HW timestamp: %f, trig timestamp: %f,"
+	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+			"capture a frame, handle: %llu, id: %d, timestamps: %f, current uptime: %f, upts_diff: %f, sys_timestamps: %f, HW timestamp: %f, trig timestamp: %f,"
             "current timestamp: %f, laps ms: %fms, exposure_time: %fms.", 
-			                        handle, buff_ptr->frame_id, timestamps, sys_timestamps, hw_timestamp, tri_timestamp,
-                              current_ts, (current_ts - sys_timestamps) * 1e3, exposure_time * 1e-6);
+									handle, buff_ptr->frame_id, timestamps, current_uptime_ts, current_uptime_ts - timestamps, sys_timestamps, hw_timestamp, tri_timestamp,
+							current_ts, (current_ts - sys_timestamps) * 1e3, (double)exposure_time * 1e-6);
 
 	//std::cout << "getVnodeFrame--system time sec:" << tv.tv_sec << ", image time sec:" << out_img.info.tv.tv_sec
 	//          << ", trig time sec:" << out_img.info.trig_tv.tv_sec 
@@ -1076,17 +1120,49 @@ int HobotMipiCapIml::copyGroupFrameToBuffer(const hbn_vnode_image_group_t &out_i
 	}
 	hb_mem_invalidate_buf_with_vaddr((uint64_t)graph.virt_addr[0], graph.size[0]);
 	hb_mem_invalidate_buf_with_vaddr((uint64_t)graph.virt_addr[1], graph.size[1]);
-	struct timeval tv;
-	gettimeofday(&tv, NULL);
 	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	uint64_t timestamp_1 = tv.tv_sec * 1e9 + tv.tv_usec * 1e3;
-	uint64_t timestamp_2 = ts.tv_sec * 1e9 + ts.tv_nsec;
-	if ("realtime" == cap_info_.frame_ts_type_) {
-		buff_ptr->timestamp = out_img.info.timestamps + (timestamp_1 - timestamp_2);
-	} else {
-		buff_ptr->timestamp = out_img.info.timestamps;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	struct timespec upts;
+	clock_gettime(CLOCK_MONOTONIC, &upts);
+	uint64_t upts_ts_offset = (ts.tv_sec - upts.tv_sec) * 1e9 + (ts.tv_nsec - upts.tv_nsec);
+	uint64_t laps_ns = ts.tv_sec * 1e9 + ts.tv_nsec - out_img.info.sys_timestamps;
+
+	uint64_t exposure_time = 8 * 1e6;  
+	if (cap_info_.lpwm_enable_ && out_img.info.trig_tv.tv_sec != 0 && 
+		out_img.info.trig_tv.tv_usec != 0) {
+		exposure_time = (out_img.info.tv.tv_sec - out_img.info.trig_tv.tv_sec) * 1e9 + 
+					(out_img.info.tv.tv_usec - out_img.info.trig_tv.tv_usec) * 1e3;  
 	}
+
+	//  timestamps means kernel timestamp when the frame is obtained
+	//  sys_timestamps means kernel system timestamp when the frame is obtained
+	//  tv means hardware timestamp when the frame is obtained
+	//  trig_tv means hardware timestamp when the frame is triggered by the external trigger
+	double timestamps = out_img.info.timestamps * 1e-9;
+	double sys_timestamps = out_img.info.sys_timestamps * 1e-9;
+	double hw_timestamp = out_img.info.tv.tv_sec + (double)out_img.info.tv.tv_usec * 1e-6;
+	double tri_timestamp = out_img.info.trig_tv.tv_sec + (double)out_img.info.trig_tv.tv_usec * 1e-6;
+	double current_ts =  ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+	double current_uptime_ts =  upts.tv_sec + (double)upts.tv_nsec * 1e-9;
+	
+
+	buff_ptr->frame_id = out_img.info.frame_id;
+	if ("realtime" == cap_info_.frame_ts_type_) {
+		buff_ptr->timestamp = out_img.info.sys_timestamps - exposure_time / 2;
+		buff_ptr->master_out_ts_ns = out_img.info.sys_timestamps - exposure_time;
+
+	} else {
+		buff_ptr->timestamp = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time / 2;
+		buff_ptr->master_out_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time;
+	}
+	buff_ptr->lock_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time;
+			
+	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
+			"copy frame, id: %d, timestamps: %f, current uptime: %f, upts_diff: %f, sys_timestamps: %f, HW timestamp: %f, trig timestamp: %f,"
+			"current timestamp: %f, laps ms: %fms, exposure_time: %fms.", 
+									buff_ptr->frame_id, timestamps, current_uptime_ts, current_uptime_ts - timestamps, sys_timestamps, hw_timestamp, tri_timestamp,
+							current_ts, (current_ts - sys_timestamps) * 1e3, (double)exposure_time * 1e-6);
+
 	buff_ptr->frame_id = out_img.info.frame_id;
 	buff_ptr->stride = graph.stride;
 	buff_ptr->width = graph.width;
@@ -1118,8 +1194,14 @@ int HobotMipiCapIml::getVnodeFrameGroup(hbn_vnode_handle_t handle, int group_idx
 }
 
 void HobotMipiCapIml::multiFrameTask() {
+	// 线程在 init() 创建、vflow 到 start() 才真正出数：在同步门上等待
+	// 放行，避免 select 对未启动的管线空转超时。stop()/deInit() 置
+	// started_=false 并 notify，等待中的线程直接退出
+	{
+		std::unique_lock<std::mutex> lk(vflow_start_mtx_);
+		vflow_start_cv_.wait(lk, [this] { return vflow_started_ || !started_; });
+	}
 	if (!started_) {
-	   RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "s600 camera isn't started");
 	  return;
 	}
 	if (pipe_contex.empty()) {
@@ -1191,9 +1273,10 @@ void HobotMipiCapIml::multiFrameTask() {
 							ret = copyGroupFrameToBuffer(out_img, pipe_contex[i]->main_stream_group_idx, buff_ptr);
 							if (ret == 0) {
 								// camera-IMU 时间同步：主码流左目（pipe 0）每帧喂
-								// master 时间戳——第一载荷为 IMU master 域换算参考（
-								// 与第二载荷同一事件的输出域对应时刻），第二载荷为锁相域
-								// （NTP 免疫）帧戳；soft/sdk 模式一致（同 X5/S100）
+								// master 时间戳——第一载荷为 IMU master 域换算
+								// 参考（触发沿在输出域的对应时刻，与第二载荷
+								// 同一事件），第二载荷为锁相域（NTP 免疫）帧戳；
+								// soft/sdk 模式一致
 								if (i == 0 && frame_ts_hook_) {
 									std::lock_guard<std::mutex> ts_hook_lk(frame_ts_hook_mtx_);
 									if (frame_ts_hook_) {
@@ -1234,9 +1317,9 @@ void HobotMipiCapIml::multiFrameTask() {
 						ret = getVnodeFrame(pipe_contex[i]->stream_handle, 0, buff_ptr);
 						if (ret == 0) {
 							// camera-IMU 时间同步：主码流左目（pipe 0）每帧喂
-							// master 时间戳——第一载荷为 IMU master 域换算参考（
-							// 与第二载荷同一事件的输出域对应时刻），第二载荷为锁相域
-							// （NTP 免疫）帧戳；soft/sdk 模式一致（同 X5/S100）
+							// master 时间戳——第一载荷为 IMU master 域换算参考
+							//（触发沿在输出域的对应时刻，与第二载荷同一事件），第二载荷为锁相域
+							//（NTP 免疫）帧戳；soft/sdk 模式一致
 							if (i == 0 && frame_ts_hook_) {
 								std::lock_guard<std::mutex> ts_hook_lk(frame_ts_hook_mtx_);
 								if (frame_ts_hook_) {
@@ -1297,8 +1380,12 @@ void HobotMipiCapIml::multiFrameTask() {
 // (与hobot_cv喂VSE同款模式)；sendframe为阻塞语义(约1帧周期)，返回后即可释放GDC帧，
 // 缓冲为句柄传递零拷贝，桥接开销仅为每帧两次syscall
 void HobotMipiCapIml::gdcToPymBridgeTask(int pipe_idx) {
+	// 同 multiFrameTask：init() 创建、等 start() 放行（见 vflow_start_cv_）
+	{
+		std::unique_lock<std::mutex> lk(vflow_start_mtx_);
+		vflow_start_cv_.wait(lk, [this] { return vflow_started_ || !started_; });
+	}
 	if (!started_) {
-		RCLCPP_ERROR(rclcpp::get_logger("mipi_cam"), "gdc bridge: camera isn't started");
 		return;
 	}
 	if ((pipe_idx < 0) || (pipe_idx >= (int)pipe_contex.size()) ||
@@ -1355,7 +1442,6 @@ void HobotMipiCapIml::gdcToPymBridgeTask(int pipe_idx) {
 	}
 	return;
 }
-
 
 int HobotMipiCapIml::create_camera_node(std::shared_ptr<pipe_contex_t> pipe_contex, int link_port) {
 	int32_t ret = 0;
@@ -2014,7 +2100,6 @@ int HobotMipiCapIml::create_pym_node_post(std::shared_ptr<pipe_contex_t> pipe_co
 	return 0;
 }
 
-
 int HobotMipiCapIml::create_gdc_node_r(std::shared_ptr<pipe_contex_t> pipe_contex) {
 	if ((pipe_contex == nullptr) || (pipe_contex->gdc_bin_r == nullptr)) {
 		return -1;
@@ -2332,7 +2417,6 @@ int HobotMipiCapIml::create_gdc_pym_nodes(std::shared_ptr<pipe_contex_t> pipe_co
 	return 0;
 }
 
-
 // 将GDC/PYM节点加入flow并按场景绑定链路、选择应用码流(pym_cfg存在时，由create_and_run_vflow与create_and_run_vflow_step2共用)。链路规则：
 //   stream_mode_==1双GDC(场景5)：PYM1→GDC_r(主flow,纯旋转)→[PYM2主/子分流(post flow)]→GDC(同post flow,矫正+缩放)，
 //     PYM2由GDC_r桥接喂帧、其ochn流内bind到末端GDC；主码流=GDC输出(已矫正)，子码流=PYM2 group1(已旋转未矫正)
@@ -2514,37 +2598,45 @@ int HobotMipiCapIml::bind_gdc_pym_stream(std::shared_ptr<pipe_contex_t> pipe_con
 	return 0;
 }
 
-
 int HobotMipiCapIml::create_and_run_vflow(std::shared_ptr<pipe_contex_t> pipe_contex) {
 		if (pipe_contex == nullptr) {
 		return -1;
 	}
 	pipe_contex->stream_group = 0;
 	int32_t ret = 0;
+	int vin_fps = pipe_contex->cap_info_->fps;
+	if (pipe_contex->cap_info_->sub_stream_enable_) {
+		vin_fps = std::max(vin_fps, pipe_contex->cap_info_->sub_fps);
+	}
 
     if (pipe_contex->sensor_config.sensor_type == SENSOR_TYPE_NORMAL) {
 		//pipe_contex->sensor_config.isp_attr->input_mode = 2;
 		if (pipe_contex->cap_info_->lpwm_enable_) {
-			pipe_contex->sensor_config.camera_config->fps = pipe_contex->cap_info_->fps;
-			pipe_contex->sensor_config.camera_config->mipi_cfg->rx_attr.fps = pipe_contex->cap_info_->fps;
-			int fps_rate = (1000000 / pipe_contex->cap_info_->fps);
+			pipe_contex->sensor_config.camera_config->fps = vin_fps;
+			pipe_contex->sensor_config.camera_config->mipi_cfg->rx_attr.fps = vin_fps;
+			int fps_rate = (1000000 / vin_fps);
 			pipe_contex->sensor_config.camera_config->sensor_mode = 6;
 			//pipe_contex->sensor_config.vin_attr->vin_node_attr.lpwm_attr.enable = 1;
 			for (auto& attr : pipe_contex->sensor_config.vin_attr->vin_node_attr.lpwm_attr.lpwm_chn_attr) {
 				attr.period = fps_rate;
 				attr.enable = 1;
 			}
+			pipe_contex->sensor_config.vin_attr->vin_node_attr.cim_attr.func.skip_frame = 0;
 		} else {
-			pipe_contex->sensor_config.camera_config->fps = pipe_contex->cap_info_->fps;
-			pipe_contex->sensor_config.camera_config->mipi_cfg->rx_attr.fps = pipe_contex->cap_info_->fps;
+			pipe_contex->sensor_config.camera_config->fps = vin_fps;
+			pipe_contex->sensor_config.camera_config->mipi_cfg->rx_attr.fps = vin_fps;
 			pipe_contex->sensor_config.camera_config->sensor_mode = 1;
 			for (auto& attr : pipe_contex->sensor_config.vin_attr->vin_node_attr.lpwm_attr.lpwm_chn_attr) {
 				attr.enable = 0;
 			}
+			if (pipe_contex->sensor_config.vin_attr->vin_node_attr.cim_attr.func.input_fps > vin_fps) {
+				pipe_contex->sensor_config.vin_attr->vin_node_attr.cim_attr.func.skip_frame = 1;
+				pipe_contex->sensor_config.vin_attr->vin_node_attr.cim_attr.func.output_fps = vin_fps;
+			}
 		}
 	} else {
-		//	pipe_contex->sensor_config.camera_config->fps = pipe_contex->cap_info_->fps;
-		//	pipe_contex->sensor_config.camera_config->mipi_cfg->rx_attr.fps = pipe_contex->cap_info_->fps;
+		//	pipe_contex->sensor_config.camera_config->fps = vin_fps;
+		//	pipe_contex->sensor_config.camera_config->mipi_cfg->rx_attr.fps = vin_fps;
 	}
 	// 创建pipeline中的每个node
 	ret = create_camera_node(pipe_contex, pipe_contex->gsml_link_port_);
@@ -2666,13 +2758,17 @@ int HobotMipiCapIml::create_and_run_vflow_step1(std::shared_ptr<pipe_contex_t> p
 	}
 	pipe_contex->stream_group = 0;
 	int32_t ret = 0;
+	int vin_fps = pipe_contex->cap_info_->fps;
+	if (pipe_contex->cap_info_->sub_stream_enable_) {
+		vin_fps = std::max(vin_fps, pipe_contex->cap_info_->sub_fps);
+	}
 
     if (pipe_contex->sensor_config.sensor_type == SENSOR_TYPE_NORMAL) {
 		//pipe_contex->sensor_config.isp_attr->input_mode = 2;
 		if (pipe_contex->cap_info_->lpwm_enable_) {
-			pipe_contex->sensor_config.camera_config->fps = pipe_contex->cap_info_->fps;
-			pipe_contex->sensor_config.camera_config->mipi_cfg->rx_attr.fps = pipe_contex->cap_info_->fps;
-			int fps_rate = (1000000 / pipe_contex->cap_info_->fps);
+			pipe_contex->sensor_config.camera_config->fps = vin_fps;
+			pipe_contex->sensor_config.camera_config->mipi_cfg->rx_attr.fps = vin_fps;
+			int fps_rate = (1000000 / vin_fps);
 			pipe_contex->sensor_config.camera_config->sensor_mode = 6;
 			//pipe_contex->sensor_config.vin_attr->vin_node_attr.lpwm_attr.enable = 1;
 			for (auto& attr : pipe_contex->sensor_config.vin_attr->vin_node_attr.lpwm_attr.lpwm_chn_attr) {
@@ -2680,16 +2776,16 @@ int HobotMipiCapIml::create_and_run_vflow_step1(std::shared_ptr<pipe_contex_t> p
 				attr.enable = 1;
 			}
 		} else {
-			pipe_contex->sensor_config.camera_config->fps = pipe_contex->cap_info_->fps;
-			pipe_contex->sensor_config.camera_config->mipi_cfg->rx_attr.fps = pipe_contex->cap_info_->fps;
+			pipe_contex->sensor_config.camera_config->fps = vin_fps;
+			pipe_contex->sensor_config.camera_config->mipi_cfg->rx_attr.fps = vin_fps;
 			pipe_contex->sensor_config.camera_config->sensor_mode = 1;
 			for (auto& attr : pipe_contex->sensor_config.vin_attr->vin_node_attr.lpwm_attr.lpwm_chn_attr) {
 				attr.enable = 0;
 			}
 		}
 	} else {
-		//	pipe_contex->sensor_config.camera_config->fps = pipe_contex->cap_info_->fps;
-		//	pipe_contex->sensor_config.camera_config->mipi_cfg->rx_attr.fps = pipe_contex->cap_info_->fps;
+		//	pipe_contex->sensor_config.camera_config->fps = vin_fps;
+		//	pipe_contex->sensor_config.camera_config->mipi_cfg->rx_attr.fps = vin_fps;
 	}
 	// 创建pipeline中的每个node
 	ret = create_camera_node(pipe_contex, pipe_contex->gsml_link_port_);
