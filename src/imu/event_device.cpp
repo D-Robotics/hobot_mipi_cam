@@ -64,9 +64,19 @@ static const char *kInputDevDir = "/dev/input";
 //   def_accel_fsr_g / def_gyro_fsr_dps  scale 读不到时的兜底满量程
 //   rate_attr 本族 IIO 速率属性的通道后缀：accel 写 in_accel_<rate_attr>，
 //              gyro 写 in_anglvel_<rate_attr>（X5 驱动为 "rate"；标准 IIO
-//              驱动通常是 "sampling_frequency"）。nullptr = 本族不配置采样率，
-//              沿用驱动默认（set_sample_rate 对它无效）。目标值不写在这里，
+//              驱动通常是 "sampling_frequency"）。目标值不写在这里，
 //              由 set_sample_rate 配置（默认 kDefaultSampleRateHz）
+//   dev_rate_attr 本族 IIO 设备级速率属性名：accel/gyro 设备各写
+//              <设备目录>/<dev_rate_attr>（做法同 icm42688.cpp 的
+//              configure_device 写 sampling_frequency；S100 split 布局即
+//              icm42688-{accel,gyro} 各有一个该属性）
+//   rate_attr / dev_rate_attr 二选一（都为 nullptr = 本族不配置采样率，
+//              沿用驱动默认，set_sample_rate 对它无效）
+//   max_event_rate_hz  本族 event 上报链路实测的稳定帧率上限，取已知板中
+//              的最低值（0 = 未测/未知，如 X5 icm42607）。超过它 sysfs 回读
+//              仍是请求值（驱动 ODR 真设上了），但在慢的板上 event 实际
+//              帧率会劣化乱跳——回读校验发现不了，只能提前 WARN（保守值，
+//              快的板上是误报但不阻止）
 // 须与 imu_manager.cpp 的 kImuFamilies 保持同步。
 struct ImuFamilySpec {
   const char *name;
@@ -75,16 +85,23 @@ struct ImuFamilySpec {
   int def_accel_fsr_g;
   int def_gyro_fsr_dps;
   const char *rate_attr;
+  const char *dev_rate_attr;
+  int max_event_rate_hz;
 };
 
 static const ImuFamilySpec kImuFamilies[] = {
     // S100：IIO 拆成 icm42688-{accel,gyro}，scale 为 SI，默认 ±16g/±2000dps；
-    // 不配置采样率
-    {"icm42688", "icm42688", false, 16, 2000, nullptr},
+    // 采样率走设备级 sampling_frequency（板端实测：档位 12.5~4000Hz，不支持
+    // 的值写入直接失败）。max_event_rate_hz=200 取已知板最低值：S100
+    // (10.112.133.58) 写 500 实际帧率掉到 90~250Hz 乱跳；X5 (10.112.148.59，
+    // 同款 inv_icm42600 驱动) 写 500 实测 ~506Hz 正常——超限 WARN 是保守值，
+    // X5 上是误报但不影响功能
+    {"icm42688", "icm42688", false, 16, 2000, nullptr, "sampling_frequency", 200},
     // X5：InvenSense inv-mpu-iio 驱动，单 IIO 设备 icm43600（accel/gyro 同设备），
     // scale 为满量程，默认 ±4g/±2000dps（X5 实测 2026-11-30）；驱动 probe 强制
-    // 800Hz 开流，速率属性是 in_accel_rate / in_anglvel_rate
-    {"icm42607", "icm43600", true, 4, 2000, "rate"},
+    // 800Hz 开流，速率属性是 in_accel_rate / in_anglvel_rate；800Hz 出流
+    // 正常，无已知上限
+    {"icm42607", "icm42607", true, 4, 2000, "rate", nullptr, 0},
     // {"icm42708", ...},  // 后续扩展：驱动就绪后放开即可
 };
 
@@ -287,6 +304,35 @@ static void findIioDeviceDirs(const std::string &iio_dev, std::string &accel_dir
   closedir(dp);
 }
 
+// 由族配置构造两路速率属性路径（accel/gyro 各一）：
+//   rate_attr（通道级）：<dir>/in_accel_<rate_attr>、<dir>/in_anglvel_<rate_attr>
+//   dev_rate_attr（设备级，同 icm42688.cpp 的 configure_device 写
+//   sysfs_root_/sampling_frequency）：split 布局的 accel/gyro 设备目录各有一个
+//   <dev_rate_attr> 属性，各写一次；单设备布局两路同路径（无此组合，不防）
+// 本族未配置任何速率属性或 IIO 目录找不到 → 返回 false（路径置空）。
+static bool rateAttrPaths(const ImuFamilySpec *spec, std::string &accel_path,
+                          std::string &gyro_path) {
+  accel_path.clear();
+  gyro_path.clear();
+  if (spec == nullptr ||
+      (spec->rate_attr == nullptr && spec->dev_rate_attr == nullptr)) {
+    return false;
+  }
+  std::string accel_dir, gyro_dir;
+  findIioDeviceDirs(spec->iio_name, accel_dir, gyro_dir);
+  if (accel_dir.empty() || gyro_dir.empty()) {
+    return false;
+  }
+  if (spec->dev_rate_attr != nullptr) {
+    accel_path = accel_dir + "/" + spec->dev_rate_attr;
+    gyro_path = gyro_dir + "/" + spec->dev_rate_attr;
+  } else {
+    accel_path = accel_dir + "/in_accel_" + spec->rate_attr;
+    gyro_path = gyro_dir + "/in_anglvel_" + spec->rate_attr;
+  }
+  return true;
+}
+
 // Stevens 式 EINTR-safe 完整读
 static ssize_t readn(int fd, void *vptr, size_t n) {
   size_t nleft = n;
@@ -436,7 +482,8 @@ static int setup_signalfd(void) {
 // ========== 采样率（ODR）配置：init 改写、deinit 恢复 ==========
 
 // 按 sample_rate_hz_ 改写本族 IIO 设备的速率属性（做法参考 icm42688.cpp 的
-// configure_device：写 sysfs 采样频率）。区别在于失败不阻塞 init：相机节点
+// configure_device：写 sysfs 采样频率；设备级 sampling_frequency 或通道级
+// 属性见 kImuFamilies 注释）。区别在于失败不阻塞 init：相机节点
 // 不该因为 IMU 速率没设上而退出，沿用驱动当前速率继续出数据。
 // 返回 0 = 速率已按目标值生效，或被驱动取整到它支持的档位（后者有 WARN）；
 // -1 = 未配置（不支持的族 / 目标值不为正 / 读写失败，最后一种已恢复原值）。
@@ -445,25 +492,30 @@ int event_device::configure_sample_rate() {
     return -1;    // 0 = 不配置，沿用驱动默认
   }
   const ImuFamilySpec *spec = findImuFamily(imu_dev_);
-  if (!spec || spec->rate_attr == nullptr) {
+  if (!spec || (spec->rate_attr == nullptr && spec->dev_rate_attr == nullptr)) {
     RCLCPP_INFO(rclcpp::get_logger("event_device"),
                 "sample rate of %s is left at the driver default "
                 "(no rate attribute in kImuFamilies)",
                 imu_dev_.c_str());
     return -1;
   }
-  std::string accel_dir, gyro_dir;
-  findIioDeviceDirs(spec->iio_name, accel_dir, gyro_dir);
-  if (accel_dir.empty() || gyro_dir.empty()) {
+  std::string accel_path, gyro_path;
+  if (!rateAttrPaths(spec, accel_path, gyro_path)) {
     RCLCPP_WARN(rclcpp::get_logger("event_device"),
                 "no iio device '%s' for %s, sample rate left unchanged",
                 spec->iio_name, imu_dev_.c_str());
     return -1;
   }
-  const std::string accel_path =
-      accel_dir + std::string("/in_accel_") + spec->rate_attr;
-  const std::string gyro_path =
-      gyro_dir + std::string("/in_anglvel_") + spec->rate_attr;
+  // 超过实测稳定上限（已知板最低值，如 S100；快的板可能实际能跑）：
+  // sysfs 回读仍是请求值，慢的板上 event 实际帧率会劣化乱跳（见
+  // kImuFamilies 注释），回读校验发现不了，提前 WARN
+  if (spec->max_event_rate_hz > 0 && sample_rate_hz_ > spec->max_event_rate_hz) {
+    RCLCPP_WARN(rclcpp::get_logger("event_device"),
+                "sample rate %d Hz exceeds the measured stable ceiling %d Hz "
+                "of the %s event chain (slowest measured board), actual "
+                "event rate may degrade on some boards (requesting anyway)",
+                sample_rate_hz_, spec->max_event_rate_hz, imu_dev_.c_str());
+  }
   const int target_mhz = sample_rate_hz_ * 1000;
   if (!readRateMilliHz(accel_path, orig_accel_rate_mhz_) ||
       !readRateMilliHz(gyro_path, orig_gyro_rate_mhz_)) {
@@ -548,15 +600,10 @@ void event_device::restore_sample_rate() {
   }
   sample_rate_changed_ = false;
   const ImuFamilySpec *spec = findImuFamily(imu_dev_);
-  if (!spec || spec->rate_attr == nullptr) {
+  std::string accel_path, gyro_path;
+  if (!rateAttrPaths(spec, accel_path, gyro_path)) {
     return;
   }
-  std::string accel_dir, gyro_dir;
-  findIioDeviceDirs(spec->iio_name, accel_dir, gyro_dir);
-  const std::string accel_path =
-      accel_dir + std::string("/in_accel_") + spec->rate_attr;
-  const std::string gyro_path =
-      gyro_dir + std::string("/in_anglvel_") + spec->rate_attr;
   int mhz = 0;
   bool ok = true;
   if (readRateMilliHz(gyro_path, mhz) && mhz != orig_gyro_rate_mhz_) {

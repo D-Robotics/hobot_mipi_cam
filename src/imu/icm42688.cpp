@@ -205,6 +205,8 @@ int icm42688::init() {
         return -1;
     }
     initialized = 1;
+    RCLCPP_WARN(rclcpp::get_logger("imu_manager"),
+                "icm42688 init Success");
     return 0;
 
 }

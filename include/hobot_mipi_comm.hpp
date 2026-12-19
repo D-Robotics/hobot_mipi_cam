@@ -179,6 +179,8 @@ class VideoBuffer : public std::enable_shared_from_this<VideoBuffer> {
   }
   VideoBuffer(const VideoBuffer& other) {
     timestamp = other.timestamp;
+    lock_ts_ns = other.lock_ts_ns;
+    master_out_ts_ns = other.master_out_ts_ns;
     frame_id = other.frame_id;
     width = other.width;
     height = other.height;
@@ -191,6 +193,17 @@ class VideoBuffer : public std::enable_shared_from_this<VideoBuffer> {
     w_manager = other.w_manager;
   }
   uint64_t timestamp;
+  // 锁相域（NTP 免疫）帧时间戳（ns）：内核 mono 帧戳（hbn_vnode
+  // info.timestamps）或 LPWM 触发沿 HW 戳，与 timestamp 为同一帧事件的
+  // 两域测量。IMU 时间戳跟踪器的锁相输入（offset = timestamp − lock_ts_ns
+  // 逐帧实测换算）；0 = 采集层未提供（节点退化为输出域锁相）
+  uint64_t lock_ts_ns = 0;
+  // IMU master 域换算参考（frame_ts_hook 第一载荷，ns）：触发沿（无触发
+  // 时为帧完成时刻）在输出域（frame_ts_type 选域）的对应时刻——与
+  // lock_ts_ns 为同一帧事件，offset = master_out_ts_ns − lock_ts_ns 回归
+  // 纯域换算（realtime 域为帧拷贝时实测的 RT−MONO 对）。发布图像戳仍用
+  // timestamp，语义不变
+  uint64_t master_out_ts_ns = 0;
   uint32_t frame_id;
   int width;
   int height;

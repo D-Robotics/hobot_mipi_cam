@@ -21,8 +21,10 @@
 #include "hobot_mipi_calibration.hpp"
 
 // #include <vector>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include "sensor_msgs/image_encodings.hpp"
@@ -139,6 +141,13 @@ class MipiCamNode : public rclcpp::Node {
   std::string imu_type_;
   // IMU 采样率（Hz），参数 imu_sample_rate；0 = 沿用驱动默认（X5 为 800Hz）
   int imu_sample_rate_ = imu_sensor::event_device::kDefaultSampleRateHz;
+  // I2C 兜底后端总线/地址不配置：后端 init 时对具体设备探测
+  // lpwm_enable=true（FSYNC 存在）时的启动握手等待：I2C 后端 IMU FIFO
+  // 先开流，等"末包带 FSYNC 的批"握手后才 start 相机（init 主线程 cv
+  // 等待，i2c 轮询线程回调置位）
+  std::mutex imu_handshake_mtx_;
+  std::condition_variable imu_handshake_cv_;
+  bool imu_handshake_done_ = false;
   rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr pub_imu_;
   std::shared_ptr<imu_sensor::ImuManager> imu_manager_;
   std::vector<std::shared_ptr<std::thread>> imu_timer_;
