@@ -21,6 +21,7 @@
 #include <queue>
 #include <thread>
 #include <mutex>
+#include <condition_variable>
 #include "opencv2/opencv.hpp"
 #include <stdint.h>
 #include "hobot_mipi_cap.hpp"
@@ -84,9 +85,18 @@ typedef struct pipe_contex_s {
   vp_csi_config_t csi_config;
   std::shared_ptr<GdcBinBuf_ST> gdc_bin;
   std::shared_ptr<GdcBinBuf_ST> gdc_bin_r;
-  int gdc_init_valid;
-  int gdc_init_valid_r;
-  int stream_group;
+  int gdc_init_valid = 0;
+  int gdc_init_valid_r = 0;
+  int stream_group = 0;
+  int main_stream_group_idx = 0;
+  int sub_stream_group_idx = 1;
+  bool sub_stream_valid = false;
+  // GDC生效时的GDC后PYM节点(PYM2)：主/子码流经PYM2的group0/1分流
+  hbn_vflow_handle_t vflow_post_fd = 0; //PYM2所在的独立vflow(M2M节点独立成flow,由CPU桥接sendframe喂帧,hobot_cv同款)
+  hbn_vnode_handle_t pym_node_handle_post = 0; //GDC后PYM节点
+  pym_cfg_t *pym_cfg_post = nullptr; //GDC后PYM的独立配置副本(输入=GDC输出,group0=主,group1=子)
+  bool pym_post_valid = false; //PYM+GDC+PYM流程生效(任一GDC生效且非"stream_mode_==1仅标定")
+  hbn_vnode_handle_t pym_post_src_handle = 0; //PYM2的输入源GDC节点(桥接线程getframe后sendframe喂入)
   MIPI_CAP_INFO_ST *cap_info_;
   pipeline_channel_info_t pipe_info_;
   pipeline_usage_scene_type_t sensor_type_;
@@ -154,6 +164,13 @@ class HobotMipiCapIml : public HobotMipiCap {
 
   std::shared_ptr<VideoBuffer> getFrame(std::string channel);
 
+  // camera-IMU 时间同步：主码流（双目取左目/pipe 0）每帧的
+  // VideoBuffer::timestamp（输出域帧戳）+ lock_ts_ns（锁相域/NTP 免疫帧戳：
+  // LPWM 触发沿优先，退回内核 mono）钩子。
+  // 须在 start() 之后注册（采集线程已在运行，内部以注册互斥保护）。
+  void setFrameTsHook(
+      std::function<void(uint64_t /*frame_ts_ns*/, uint64_t /*trig_ts_ns*/)> hook) override;
+
  protected:
   //遍历初始话的mipi host.
   void listMipiHost(std::vector<int> &mipi_hosts, std::vector<int> &started,
@@ -166,12 +183,18 @@ class HobotMipiCapIml : public HobotMipiCap {
   int selectSensor(std::string &sensor, int &host, int &i2c_bus);
 
   void multiFrameTask();
+  void gdcToPymBridgeTask(int pipe_idx); //GDC输出→PYM2(M2M)的CPU桥接线程(每pipe一个)：getframe(GDC)→sendframe(PYM2)→releaseframe(零拷贝句柄传递)
   int getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::shared_ptr<VideoBuffer> buff_ptr);
-  int getVnodeFrameGroup(hbn_vnode_handle_t handle, int channel, std::shared_ptr<VideoBuffer> buff_ptr);
+  int getVnodeFrameGroup(hbn_vnode_handle_t handle, int group_idx, std::shared_ptr<VideoBuffer> buff_ptr);
+  int copyGroupFrameToBuffer(const hbn_vnode_image_group_t &out_img, int group_idx, std::shared_ptr<VideoBuffer> buff_ptr);
   int create_and_run_vflow(std::shared_ptr<pipe_contex_t> pipe_contex);
   int create_and_run_vflow_step1(std::shared_ptr<pipe_contex_t> pipe_contex);
   int create_and_run_vflow_step2(std::shared_ptr<pipe_contex_t> pipe_contex);
   int create_pym_node(std::shared_ptr<pipe_contex_t> pipe_contex, int hw_id, int slot_id, int pym_mode);
+  int create_pym_node_post(std::shared_ptr<pipe_contex_t> pipe_contex, int hw_id, int slot_id, int pym_mode,
+      int in_width, int in_height); //GDC后PYM: 输入上游GDC输出(in_width/in_height),group0主/group1子分流
+  int create_gdc_pym_nodes(std::shared_ptr<pipe_contex_t> pipe_contex); //创建GDC(矫正)/GDC_r(旋转)/GDC后PYM/PYM节点
+  int bind_gdc_pym_stream(std::shared_ptr<pipe_contex_t> pipe_contex); //添加GDC/PYM节点到flow并按场景绑定链路、选择应用码流
   int create_isp_node(std::shared_ptr<pipe_contex_t> pipe_contex, int hw_id, int slot_id, int mode, int is_online);
   int create_ynr_node(std::shared_ptr<pipe_contex_t> pipe_contex, int slot_id, int work_mode);
   int create_vin_node(std::shared_ptr<pipe_contex_t> pipe_contex, int is_online, int link_port);
@@ -193,6 +216,14 @@ class HobotMipiCapIml : public HobotMipiCap {
 
   bool m_inited_ = false;
   bool started_ = false;
+  // 码流获取线程与 start() 的同步门（对齐 X5）：取数线程在 init() 创建
+  // （早于 vflow 启动），multiFrameTask/gdcToPymBridgeTask 先在门上等待，
+  // start() 完成 vflow 启动后 notify 放行；stop()/deInit() 置 started_=
+  // false 并 notify，等待中的线程直接退出（started_ 的写均在
+  // vflow_start_mtx_ 内，等待谓词无竞态）
+  std::mutex vflow_start_mtx_;
+  std::condition_variable vflow_start_cv_;
+  bool vflow_started_ = false;
   bool combine_flag_ = false;
   int vin_enable_ = true;
   int vps_enable_ = true;
@@ -210,6 +241,7 @@ class HobotMipiCapIml : public HobotMipiCap {
   std::vector<std::shared_ptr<std::thread>> task_;
   std::vector<GSML_CONFIG_ST> gsml_config_;
   int isp0_next_slot_id = 4;
+  int pym_hw_used_[8] = {0}; // PYM硬件实例占用登记(S600 5个PYM0~4)：create_gdc_pym_nodes登记PYM1/PYM2的hw，init()清零
   std::vector<std::shared_ptr<GdcBinBuf_ST>> gdc_bin_buf_;
   std::vector<std::shared_ptr<GdcBinBuf_ST>> gdc_bin_buf_r_;
   std::vector<std::shared_ptr<Opt_Awb_Config>> awb_otp_data_;
@@ -233,6 +265,13 @@ class HobotMipiCapIml : public HobotMipiCap {
   hbn_vnode_handle_t pym_node_handle[PIPES_TOTAL] = {0};
   std::vector<std::shared_ptr<pipe_contex_t>> pipe_contex;
   std::vector<std::shared_ptr<DESERIAL_CONTEX_ST>> deserial_contex;
+
+  // 主码流帧时间戳钩子（setFrameTsHook 注册；multiFrameTask 中 pipe 0/左目
+  // 主码流每帧调用，载荷=输出域帧戳+锁相域帧戳（见 VideoBuffer::lock_ts_ns）。
+  // 注册发生在 start() 之后、
+  // 采集线程运行中，故需互斥。
+  std::function<void(uint64_t, uint64_t)> frame_ts_hook_;
+  std::mutex frame_ts_hook_mtx_;
 
 };
 

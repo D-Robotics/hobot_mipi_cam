@@ -38,6 +38,22 @@ namespace fs = std::filesystem;
 
 namespace mipi_cam {
 
+namespace {
+
+// Right-camera projection matrix of the published CameraInfo: P = K_r * [I | T].
+// The left 3x3 is the plain intrinsic matrix, the fourth column is K_r * T, so
+// the baseline is recoverable as K_r^-1 * P(:, 3). The stereo rotation is NOT
+// folded into P; it is published separately in the CameraInfo R field.
+// (Folding it in, P = K_r * [R | T], made the left 3x3 a rotated intrinsic
+// matrix that is not the camera's pixel intrinsics.)
+cv::Mat StereoProjection(const cv::Mat &r_k, const cv::Mat &T) {
+  cv::Mat IT;
+  cv::hconcat(cv::Mat::eye(3, 3, CV_64F), T.reshape(1, 3), IT);
+  return r_k * IT;
+}
+
+}  // namespace
+
 bool mipi_calibration::readEeprom16(uint32_t bus, uint8_t i2c_addr, uint16_t reg_addr, char* buf, int bufsize) {
 	int32_t ret;
 	struct i2c_rdwr_ioctl_data data;
@@ -186,14 +202,17 @@ int mipi_calibration::detectEeprom_drobot(int i2c_bus, std::string &device, uint
 	std::string chip_type;
   
 	for (auto eeprom_id : eeprom_detect_list) {
-		if (readEeprom16(i2c_bus, eeprom_id.i2c_dev_addr, eeprom_id.det_reg, buf, 8)) {
+		// 表项都是同一地址0x50：一次读失败(无应答/总线超时)就没必要再试后续表项，
+		// 卡死总线上每次失败读要耗时秒级
+		if (!readEeprom16(i2c_bus, eeprom_id.i2c_dev_addr, eeprom_id.det_reg, buf, 8)) {
+			break;
+		}
 		std::string buf_str = buf;
 		RCLCPP_WARN(rclcpp::get_logger("mipi_cap"),"i2c bus: %d, EEPROM FLAG: %s\n", i2c_bus, buf_str.c_str());
 		if (eeprom_id.check_str == buf_str) {
 			i2c_addr = eeprom_id.i2c_dev_addr;
 			device = eeprom_id.device_name;
 			return 0;
-		}
 		}
 	}
     return -1;
@@ -273,14 +292,22 @@ bool mipi_calibration::getCamCalibrationFromEeprom() {
 	if (detectEeprom_drobot(i2c_bus, device, i2c_addr) == -1) {
 		continue;
 	}
+	bool parsed = false;
 	if (device == "yuguang") {
-		getCamCalibration_yugang(i2c_bus, i2c_addr);
+		parsed = getCamCalibration_yugang(i2c_bus, i2c_addr);
 	} else if (device == "union") {
-		getCamCalibration_union(i2c_bus, i2c_addr);
+		parsed = getCamCalibration_union(i2c_bus, i2c_addr);
 	} else if (device == "sz_abham") {
-		getCamCalibration_abham(i2c_bus, i2c_addr);
+		parsed = getCamCalibration_abham(i2c_bus, i2c_addr);
 	} else if (device == "szsyhtl") {
-		getCamCalibration_szsyhtl(i2c_bus, i2c_addr);
+		parsed = getCamCalibration_szsyhtl(i2c_bus, i2c_addr);
+	} else {
+		continue;
+	}
+	// 已成功解析到一个双目模组标定即可停止，
+	// 继续扫剩余总线会在异常总线(如SCL被拉死的HDMI总线)上阻塞数十秒
+	if (parsed) {
+		return true;
 	}
   }
   return true;
@@ -654,7 +681,7 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
 
 		cv::Mat RT;
 		cv::hconcat(R, T, RT);
-		cv::Mat P = r_k * RT;
+		cv::Mat P = StereoProjection(r_k, T);
 		std::copy(R.ptr<double>(0), R.ptr<double>(0) + R.total(), cal_param.cam_info_[1].r.begin());
 		std::copy(P.ptr<double>(0), P.ptr<double>(0) + P.total(), cal_param.cam_info_[1].p.begin());
 
@@ -1116,7 +1143,7 @@ bool mipi_calibration::getCamCalibration_szsyhtl(int i2c_bus, uint16_t i2c_addr)
 
 	cv::Mat RT, P;
 	cv::hconcat(R, T, RT);
-	P = r_k * RT;
+	P = StereoProjection(r_k, T);
 	std::copy(R.ptr<double>(0), R.ptr<double>(0) + R.total(),
 				 cal_param.cam_info_[1].r.begin());
 	std::copy(P.ptr<double>(0), P.ptr<double>(0) + P.total(),
@@ -1386,7 +1413,7 @@ bool mipi_calibration::getCamCalibration_union(int i2c_bus, uint16_t i2c_addr) {
   
 		  cv::Mat RT;
 		  cv::hconcat(R, T, RT);
-		  cv::Mat P = r_k * RT;
+		  cv::Mat P = StereoProjection(r_k, T);
 		  std::copy(R.ptr<double>(0), R.ptr<double>(0) + R.total(), cal_param.cam_info_[1].r.begin());
 		  std::copy(P.ptr<double>(0), P.ptr<double>(0) + P.total(), cal_param.cam_info_[1].p.begin());
 
@@ -1793,7 +1820,7 @@ bool mipi_calibration::getCamCalibration_abham(int i2c_bus, uint16_t i2c_addr) {
   
 		  cv::Mat RT;
 		  cv::hconcat(R, T, RT);
-		  cv::Mat P = r_k * RT;
+		  cv::Mat P = StereoProjection(r_k, T);
 		  std::copy(R.ptr<double>(0), R.ptr<double>(0) + R.total(), cal_param.cam_info_[1].r.begin());
 		  std::copy(P.ptr<double>(0), P.ptr<double>(0) + P.total(), cal_param.cam_info_[1].p.begin());
 		  v_cal_params_.push_back(cal_param);
@@ -1899,7 +1926,7 @@ bool mipi_calibration::getDualCamCalibrationFromEeprom_230ai(std::vector<sensor_
 
 	cv::Mat RT;
 	cv::hconcat(R, T, RT);
-	cv::Mat P = r_k * RT;
+	cv::Mat P = StereoProjection(r_k, T);
     std::copy(R.ptr<double>(0), R.ptr<double>(0) + R.total(), cam_info[1].r.begin());
     std::copy(P.ptr<double>(0), P.ptr<double>(0) + P.total(), cam_info[1].p.begin());
 	return true;
@@ -2203,7 +2230,7 @@ bool mipi_calibration::getDualCamCalibrationIml(sensor_msgs::msg::CameraInfo &ca
 		cv::Mat RT = cv::Mat::zeros(3, 4, CV_64F);
 		R.copyTo(RT(cv::Rect(0, 0, 3, 3)));
 		T.reshape(1).copyTo(RT.col(3));
-		cv::Mat P = r_k * RT;
+		cv::Mat P = StereoProjection(r_k, T);
 		std::copy(R.ptr<double>(0), R.ptr<double>(0) + R.total(), cam_info_r.r.begin());
 		std::copy(P.ptr<double>(0), P.ptr<double>(0) + P.total(), cam_info_r.p.begin());
 		if (dist_model == "fisheye")

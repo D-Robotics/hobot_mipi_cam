@@ -16,9 +16,10 @@ cmake_minimum_required(VERSION 3.5)
 cmake_policy(SET CMP0077 NEW)
 project(mipi_cam)
 
-# Default to C++14
+# C++17: vendored RDK-Stereo-Camera-SDK IMU 代码（DSC_IMU_REGISTER_MODEL 宏）使用
+# [[maybe_unused]] attribute；已验证无其他 C++17 依赖（备选：剥掉该 attribute 保持 14）
 if(NOT CMAKE_CXX_STANDARD)
-  set(CMAKE_CXX_STANDARD 14)
+  set(CMAKE_CXX_STANDARD 17)
 endif()
 
 find_package(OpenCV)
@@ -201,6 +202,14 @@ add_library(${PROJECT_NAME}_plugin SHARED
   src/imu/icm42688.cpp
   src/imu/imu_manager.cpp
   src/imu/event_device.cpp
+  src/imu/i2c_fifo_device.cpp
+  src/imu/soft_anchor_tracker.cpp
+  src/imu/base/i2c/i2c.cpp
+  src/imu/base/tracker/tracker.cpp
+  src/imu/devices/imu/imu.cpp
+  src/imu/devices/imu/icm42688-p.cpp
+  src/imu/devices/imu/icm42607-c.cpp
+  src/hobot_mipi_fault_injector.cpp
 )
 target_link_libraries(${PROJECT_NAME}_plugin
   ${BASE_LIBRARIES} ${X3_HAPI_LIB} yaml-cpp

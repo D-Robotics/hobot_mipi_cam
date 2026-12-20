@@ -21,6 +21,7 @@
 #include <queue>
 #include <thread>
 #include <mutex>
+#include <condition_variable>
 #include "hobot_mipi_cap.hpp"
 #include "hobot_mipi_comm.hpp"
 #include "hb_camera_interface.h"
@@ -92,6 +93,11 @@ class HobotMipiCapIml : public HobotMipiCap {
   // 如果有 vps ，就 输出vps 的分层数据 channel--"single":单sensor，"left": 双目的左sensor，"right":双目的右sensor，"combine"：左右sensor拼合的图像。
   std::shared_ptr<VideoBuffer> getFrame(std::string channel);
 
+  // camera-IMU 时间同步：主码流（双目取左目/pipe 0）每帧的帧时间戳 + LPWM
+  // 触发沿钩子。须在 start() 之后注册（采集线程已在运行，内部以注册互斥保护）。
+  void setFrameTsHook(
+      std::function<void(uint64_t /*frame_ts_ns*/, uint64_t /*trig_ts_ns*/)> hook) override;
+
  protected:
   //遍历初始话的mipi host.
   void listMipiHost(std::vector<int> &mipi_hosts, std::vector<int> &started,
@@ -119,11 +125,19 @@ class HobotMipiCapIml : public HobotMipiCap {
   int creat_gdc_node(pipe_contex_t *pipe_contex);
   int creat_gdc_node_r(pipe_contex_t *pipe_contex);
   int creat_camera_node(camera_config_t* camera_config,int64_t* cam_fd);
+  int lpwm_enable_chn(pipe_contex_t *pipe_contex, uint8_t enable, uint8_t chn);
   
   int config_awb_otp(pipe_contex_t *pipe_contex); 
 
   bool m_inited_ = false;
   bool started_ = false;
+  // 码流获取线程与 start() 的同步门：线程在 init() 创建（早于 vflow 启动），
+  // multiFrameTask/subMultiFrameTask 先在门上等待，start() 完成 vflow 启动后
+  // notify 放行；stop()/deInit() 置 started_=false 并 notify，等待中的线程
+  // 直接退出（started_ 的写均在 vflow_start_mtx_ 内，等待谓词无竞态）
+  std::mutex vflow_start_mtx_;
+  std::condition_variable vflow_start_cv_;
+  bool vflow_started_ = false;
   bool combine_flag_ = false;
   int vin_enable_ = true;
   int vps_enable_ = true;
@@ -173,6 +187,13 @@ class HobotMipiCapIml : public HobotMipiCap {
   // [EVAL] startup first_frame：每 pipe/流只打一次；分别由对应采集线程写
   std::vector<bool> first_main_frame_logged_;
   std::vector<bool> first_sub_frame_logged_;
+
+  // 主码流帧时间戳钩子（setFrameTsHook 注册；multiFrameTask 中 pipe 0/左目
+  // 主码流每帧调用，载荷=输出域帧戳+锁相域帧戳（LPWM 触发沿优先，
+  // 退回内核 mono，见 VideoBuffer::lock_ts_ns）。注册发生在 start() 之后、
+  // 采集线程运行中，故需互斥。
+  std::function<void(uint64_t, uint64_t)> frame_ts_hook_;
+  std::mutex frame_ts_hook_mtx_;
 };
 
 }  // namespace mipi_cam

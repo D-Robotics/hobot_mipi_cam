@@ -137,6 +137,17 @@ MipiCamNode::MipiCamNode(const rclcpp::NodeOptions& node_options)
   this->get_parameter<int>("link_port", nodePare_->link_port_);
   this->get_parameter<std::string>("gsml_cfg_file", nodePare_->gsml_cfg_file_);
   this->get_parameter<std::string>("imu_type", imu_type_);
+  // IMU 采样率（Hz）：event 通路 init 时写入 IMU 驱动的速率属性，0 = 沿用驱动默认；
+  // I2C 兜底通路复用为 ODR（模型不支持时后端降 200 并 WARN）
+  imu_sample_rate_ = this->declare_parameter<int>("imu_sample_rate", imu_sample_rate_);
+  if (imu_sample_rate_ < 0) {
+    RCLCPP_WARN(this->get_logger(),
+                "invalid imu_sample_rate %d, keep the driver default",
+                imu_sample_rate_);
+    imu_sample_rate_ = 0;
+  }
+  // I2C 兜底通路的总线/地址不配置：后端 init 时对具体设备探测
+  // （枚举 /dev/i2c-N × addr 0x68/0x69，有内核驱动绑定的地址会跳过）
   this->get_parameter<double>("cal_alpha", nodePare_->cal_alpha_);
   this->get_parameter<int>("stream_mode", nodePare_->stream_mode_);
   this->get_parameter<bool>("sub_stream_enable", nodePare_->sub_stream_enable_);
@@ -160,6 +171,67 @@ MipiCamNode::MipiCamNode(const rclcpp::NodeOptions& node_options)
   nodePare_->sync_ccm_ = this->declare_parameter<bool>("sync_ccm", false);
   nodePare_->sync_ae_ = this->declare_parameter<bool>("sync_ae", false);
   nodePare_->print_isp_log_ = this->declare_parameter<bool>("print_isp_log", false);
+
+  // ---- 异常模拟控制（fault injection，用于下游节点的异常检测测试）----
+  // 仅在发布层注入（update/hbmemUpdate/read_imu_data 发布前），采集线程、
+  // 帧队列、hbn vflow、src/x5、src/imu 均零改动，底层照常产数据。
+  // 非法字段名/非法drift模式 → 拒绝启动（测试配置错误早失败，避免"以为
+  // 开了注入其实没开"的测试白跑）。
+  std::string fault_inject_list = "";
+  std::string fault_ts_drift_mode = "stale";
+  double fault_imu_stall_period_s = 10.0;
+  int fault_imu_stall_duration_ms = 1000;
+  double fault_image_stall_period_s = 10.0;
+  int fault_image_stall_duration_ms = 1000;
+  this->declare_parameter<std::string>("fault_inject", fault_inject_list);
+  this->declare_parameter<std::string>("fault_ts_drift_mode", fault_ts_drift_mode);
+  this->declare_parameter<double>("fault_imu_stall_period_s", fault_imu_stall_period_s);
+  this->declare_parameter<int>("fault_imu_stall_duration_ms", fault_imu_stall_duration_ms);
+  this->declare_parameter<double>("fault_image_stall_period_s", fault_image_stall_period_s);
+  this->declare_parameter<int>("fault_image_stall_duration_ms", fault_image_stall_duration_ms);
+  this->get_parameter<std::string>("fault_inject", fault_inject_list);
+  this->get_parameter<std::string>("fault_ts_drift_mode", fault_ts_drift_mode);
+  this->get_parameter<double>("fault_imu_stall_period_s", fault_imu_stall_period_s);
+  this->get_parameter<int>("fault_imu_stall_duration_ms", fault_imu_stall_duration_ms);
+  this->get_parameter<double>("fault_image_stall_period_s", fault_image_stall_period_s);
+  this->get_parameter<int>("fault_image_stall_duration_ms", fault_image_stall_duration_ms);
+  if (!fault_inject_list.empty()) {
+    FaultInjector::Config fault_cfg;
+    std::string fault_err;
+    if (!FaultInjector::parseFaultList(fault_inject_list, fault_cfg, fault_err)) {
+      RCLCPP_ERROR(rclcpp::get_logger("mipi_node"),
+                   "invalid fault_inject param, refuse to start: %s",
+                   fault_err.c_str());
+      rclcpp::shutdown();
+      return;
+    }
+    if (fault_ts_drift_mode == "stale") {
+      // 实时模式下落后>200ms 触发下游判定：注入 250ms（阈值+50ms余量）
+      fault_cfg.ts_drift_ns = -250LL * 1000000LL;
+    } else if (fault_ts_drift_mode == "future") {
+      // 实时模式下超前>100ms 触发下游判定：注入 150ms（阈值+50ms余量）
+      fault_cfg.ts_drift_ns = 150LL * 1000000LL;
+    } else {
+      RCLCPP_ERROR(rclcpp::get_logger("mipi_node"),
+                   "invalid fault_ts_drift_mode '%s' (must be stale or future), "
+                   "refuse to start", fault_ts_drift_mode.c_str());
+      rclcpp::shutdown();
+      return;
+    }
+    fault_cfg.imu_stall_period_s = fault_imu_stall_period_s;
+    fault_cfg.imu_stall_duration_ms = fault_imu_stall_duration_ms;
+    fault_cfg.image_stall_period_s = fault_image_stall_period_s;
+    fault_cfg.image_stall_duration_ms = fault_image_stall_duration_ms;
+    fault_injector_ = std::make_shared<FaultInjector>(fault_cfg);
+    RCLCPP_WARN(rclcpp::get_logger("mipi_node"),
+                "[fault-inject] ENABLED list:[%s] drift_mode:%s(%lldms) "
+                "imu_stall:P=%.1fs/D=%dms image_stall:P=%.1fs/D=%dms "
+                "(publish-layer only, underlying pipeline untouched)",
+                fault_inject_list.c_str(), fault_ts_drift_mode.c_str(),
+                static_cast<long long>(fault_cfg.ts_drift_ns / 1000000LL),
+                fault_cfg.imu_stall_period_s, fault_cfg.imu_stall_duration_ms,
+                fault_cfg.image_stall_period_s, fault_cfg.image_stall_duration_ms);
+  }
 
   RCLCPP_WARN(rclcpp::get_logger("mipi_node"),
               "\n node params:" \
@@ -271,6 +343,7 @@ MipiCamNode::~MipiCamNode() {
 void MipiCamNode::init() {
   if (m_bIsInit) return;
   EVAL_LOG(mipi_cam::eval::EVAL_EV_STARTUP, "stage=node_init_call_begin pipe=-");
+  imu_tf_static_time_ = std::chrono::system_clock::now();
   mipiCam_ptr_ = MipiCam::create_mipicam();
   EVAL_LOG(mipi_cam::eval::EVAL_EV_STARTUP, "stage=backend_init_begin pipe=-");
   int backend_init_ret = -1;
@@ -467,18 +540,111 @@ void MipiCamNode::init() {
     return;
   }
 
-  // start the camera
+  // 异常模拟状态话题：激活字段集合变化时发布（测试框架据此对齐注入窗口
+  // 边界，作为检测器报警/恢复时延验证的 ground truth）
+  if (fault_injector_) {
+    pub_fault_status_ = this->create_publisher<std_msgs::msg::String>(
+        "/mipi_cam_fault_status", 10);
+  }
 
   EVAL_LOG(mipi_cam::eval::EVAL_EV_STARTUP, "stage=backend_start_begin pipe=-");
   int backend_start_ret = mipiCam_ptr_->start();
   EVAL_LOG(mipi_cam::eval::EVAL_EV_STARTUP,
            "stage=backend_start_end pipe=- ret=%d", backend_start_ret);
   if (0 != backend_start_ret) {
+  // start the camera（lpwm 使能：握手后；否则：立即）
     RCLCPP_ERROR_ONCE(rclcpp::get_logger("mipi_node"),
                       "mipi camera start failed!");
     rclcpp::shutdown();
     return;
   }
+
+  // ---- IMU 先于相机 start 初始化 ----
+  // lpwm_enable=true（LPWM 真实使能，FSYNC 存在）时采用 SDK 的启动顺序
+  // （dstereo_cam.cpp dsc_start）：IMU FIFO 先开流，等"末包带 FSYNC 的批"
+  // 握手后才 start 相机（保证首个 FSYNC 早于首个 master + LPWM 起振前的
+  // 无锚数据不进队列）。lpwm_enable=false（无 FSYNC）时不做握手，相机
+  // start 仅顺延到 IMU init 之后（发布线程以 isCapturing 为门，行为等价）
+
+  imu_manager_ = std::make_shared<imu_sensor::ImuManager>();
+  imu_manager_->set_sample_rate(imu_sample_rate_);    // 须在 init_sensor 前配置
+  // I2C 兜底后端配置（须在 init_sensor 前）：master 周期取 VIN 实际出帧率
+  // max(framerate, sub_framerate)（底层 VIN 以 max 出帧），整µs 截断（同
+  // vin.c LPWM 与 SDK tracker 的约定）。FSYNC 启动握手由 lpwm_enable 决定
+  // （LPWM 使能 = FSYNC 存在），握手 2s 超时自动回落采集时刻时间戳起步
+  const bool imu_fsync_startup = nodePare_->lpwm_enable_;
+  {
+    imu_sensor::I2cImuConfig i2c_cfg;
+    i2c_cfg.odr_hz = imu_sample_rate_;
+    int vin_fps = nodePare_->framerate_;
+    if (nodePare_->sub_stream_enable_ && nodePare_->sub_framerate_ > vin_fps) {
+      vin_fps = nodePare_->sub_framerate_;
+    }
+    if (vin_fps <= 0) {
+      RCLCPP_WARN(this->get_logger(),
+                  "invalid framerate %d, assume 30 for IMU timestamp tracker",
+                  vin_fps);
+      vin_fps = 30;
+    }
+    i2c_cfg.master_cycle_ns =
+        (1000000U / static_cast<uint32_t>(vin_fps)) * 1000U;
+    i2c_cfg.fsync_handshake = imu_fsync_startup;
+    // REALTIME 输出域受 NTP 校时影响：采集时刻模式启用批间步进监测
+    // （sensor 域帧戳时钟独立于系统时钟，NTP 不影响，无需监测）
+    i2c_cfg.out_domain_realtime = nodePare_->frame_ts_type_ == "realtime";
+    // 双域换算种子（采集时刻模式首个 master 帧之前用）：realtime 域取当前
+    // REALTIME−MONOTONIC 采样，sensor 域为 0（lock==out）；首帧到达后被
+    // 逐帧实测的 (out−lock) 精确替换
+    if (nodePare_->frame_ts_type_ == "realtime") {
+      struct timespec rt, mono;
+      clock_gettime(CLOCK_REALTIME, &rt);
+      clock_gettime(CLOCK_MONOTONIC, &mono);
+      i2c_cfg.out_offset_seed_ns =
+          static_cast<int64_t>(rt.tv_sec - mono.tv_sec) * 1000000000LL +
+          static_cast<int64_t>(rt.tv_nsec - mono.tv_nsec);
+    }
+    imu_manager_->set_i2c_config(i2c_cfg);
+    // 握手完成回调（轮询线程触发，只做置位+notify，重活留给本线程）：
+    // 握手后才 start 相机，master（LPWM 触发沿）必然晚于首个 FSYNC
+    if (imu_fsync_startup) {
+      imu_manager_->set_i2c_handshake_cb([this]() {
+        {
+          std::lock_guard<std::mutex> lk(imu_handshake_mtx_);
+          imu_handshake_done_ = true;
+        }
+        imu_handshake_cv_.notify_all();
+      });
+    }
+  }
+  const bool imu_started = (0 == imu_manager_->init_sensor(imu_type_));
+  // FSYNC 启动握手的等待：仅 I2C 后端有 FSYNC 概念（event/IIO 为内核驱动
+  // 时间戳）；等不到 FSYNC（LPWM 未起振/未接 FSYNC）超时回落采集时刻
+  // 时间戳起步——节点永不因握手失败退出
+  if (imu_started && imu_fsync_startup) {
+    if (!imu_manager_->isI2cBackend()) {
+      RCLCPP_INFO(this->get_logger(),
+                  "lpwm_enable FSYNC startup handshake applies to the i2c "
+                  "backend only (current backend '%s'), skipping",
+                  imu_manager_->imu_backend_name().c_str());
+    } else {
+      constexpr auto kFsyncHandshakeTimeout =
+          std::chrono::milliseconds(2000);
+      std::unique_lock<std::mutex> lk(imu_handshake_mtx_);
+      if (imu_handshake_cv_.wait_for(
+              lk, kFsyncHandshakeTimeout, [this] { return imu_handshake_done_; })) {
+        RCLCPP_WARN(this->get_logger(),
+                    "IMU FSYNC handshake done, starting camera now "
+                    "(SDK startup order)");
+      } else {
+        imu_manager_->abandon_i2c_handshake();   // 停止丢批，回落采集时刻时间戳
+        RCLCPP_WARN(this->get_logger(),
+                    "no IMU FSYNC within 2 s (LPWM not running or FSYNC not "
+                    "wired), falling back to acquisition-time stamps, "
+                    "auto-upgrade to FSYNC lock if it appears later");
+      }
+    }
+  }
+
 
   const int period_ms = 1000.0 / nodePare_->framerate_;
 
@@ -501,8 +667,36 @@ void MipiCamNode::init() {
                      "starting timer " << period_ms);
   m_bIsInit = 1;
 
-  imu_manager_ = std::make_shared<imu_sensor::ImuManager>();
-  if (0 == imu_manager_->init_sensor(imu_type_)) {
+  if (imu_started) {
+    // WARN 级别：launch 通常 --log-level warn，INFO 不可见。
+    // 打明当前 IMU 实际启动方式 + 请求方式（auto = event→IIO→I2C 兜底）
+    RCLCPP_WARN(this->get_logger(),
+                "IMU started, backend: [%s] (imu_type='%s'%s)",
+                imu_manager_->imu_backend_name().c_str(),
+                imu_type_.c_str(),
+                imu_type_.empty() ? ", auto detect: event->IIO->I2C" : ", forced");
+    // I2C 后端：注册主码流帧时间戳钩子（采集层 multiFrameTask，主码流/双目
+    // 左目每帧）。双载荷：输出域帧戳（frame_ts_type_ 选域，与图像
+    // header.stamp 一致）+ 锁相域帧戳（NTP 免疫：LPWM 触发沿或内核 mono，
+    // 由采集层选择）。IMU 时间戳跟踪器在锁相域锁相，逐帧实测
+    // offset = out−lock 换算到输出域——NTP 校时（步进/slew）只进 offset，
+    // 锁相环免疫。lpwm 未使能时 IMU 戳=采集时刻（CLOCK_MONOTONIC+offset），
+    // FSYNC 出现自动升级锁相；lpwm 使能（握手成功）全程 FSYNC 锁相。
+    // 两种情况 IMU 戳域均与图像一致
+    if (imu_manager_->isI2cBackend() && mipiCam_ptr_ && imu_fsync_startup) {
+      RCLCPP_WARN(this->get_logger(),
+                  "I2C IMU timestamps: phase-locked in the NTP-immune domain "
+                  "(kernel mono / LPWM trigger edge), converted per frame to "
+                  "the image stamp domain (frame_ts_type '%s'); NTP steps and "
+                  "slew track through the conversion offset only",
+                  nodePare_->frame_ts_type_.c_str());
+      mipiCam_ptr_->setFrameTsHook(
+          [this](uint64_t frame_ts, uint64_t lock_ts) {
+            // lock_ts==0：采集层未提供免疫域戳（平台未实现/无效）→ 退化为
+            // 输出域锁相（offset=0，NTP 步进由相位折叠按周期吸收）
+            imu_manager_->update_master_timestamp_ns(lock_ts, frame_ts);
+          });
+    }
     pub_imu_ = this->create_publisher<sensor_msgs::msg::Imu>("/imu_data", 10);
 
     if (imu_manager_->loadCalibrationFromEeprom())
@@ -526,6 +720,11 @@ void MipiCamNode::init() {
   } else if (!imu_type_.empty()) {
     // 评测埋点：imu_error（指定了 imu_type 但初始化失败）
     EVAL_LOG(EVAL_EV_IMU_ERROR, "err=imu_init_fail detail=type_%s", imu_type_.c_str());
+  } else {
+    // 启动过程收尾：三种方式（event→IIO→I2C）均未成功，节点以纯相机模式继续
+    RCLCPP_WARN(this->get_logger(),
+                "IMU NOT started: no backend available (event/IIO/i2c all "
+                "failed), node continues camera-only");
   }
 
   EVAL_LOG(mipi_cam::eval::EVAL_EV_STARTUP, "stage=node_init_call_end pipe=-");
@@ -602,6 +801,29 @@ bool MipiCamNode::pubRateAllow(Publisher_info_base &pub_info, int64_t frame_ts_n
                static_cast<long>(frame_ts_ns),
                static_cast<long>(pub_info.next_pub_ts_ns_), pub_info.target_fps_);
   return false;
+}
+
+// 异常模拟状态发布：激活字段集合变化时发布 /mipi_cam_fault_status
+// （内容=逗号分隔字段列表，空串=全部恢复正常），并打 WARN 便于测试确认。
+// 多个发布线程与 IMU 线程都会触发，变化检测加锁。
+void MipiCamNode::publishFaultStatusIfChanged() {
+  if (!fault_injector_ || !pub_fault_status_) {
+    return;
+  }
+  const std::string active = fault_injector_->activeFaultsNow();
+  {
+    std::lock_guard<std::mutex> lk(fault_status_mtx_);
+    if (active == last_fault_status_) {
+      return;
+    }
+    last_fault_status_ = active;
+  }
+  std_msgs::msg::String msg;
+  msg.data = active;
+  pub_fault_status_->publish(msg);
+  RCLCPP_WARN(rclcpp::get_logger("mipi_node"),
+              "[fault-inject] active faults: %s",
+              active.empty() ? "(none)" : active.c_str());
 }
 
 
@@ -729,6 +951,24 @@ void MipiCamNode::update(std::shared_ptr<Publisher_info> pub_info) {
     if (!pubRateAllow(*pub_info, frame_ts_ns)) {
       return;
     }
+    // 异常模拟注入点（在抽帧判定之后、publish 之前，不干扰帧率控制）：
+    // - IMAGE_STALLED：丢弃本帧（帧已从队列取出、缓冲已归还，底层采集
+    //   不受影响，恢复后无积压）；anchor 以首帧发布时刻为停顿时序 T0
+    // - 时间戳篡改后 camera_info 的 stamp 在下方赋值处取自
+    //   img->header.stamp，附属话题自动跟随
+    if (fault_injector_) {
+      publishFaultStatusIfChanged();
+      fault_injector_->anchorImageStream();
+      if (fault_injector_->imageStallActive()) {
+        return;
+      }
+      const int64_t injected_ns = fault_injector_->transformImageTs(frame_ts_ns);
+      if (injected_ns != frame_ts_ns) {
+        img->header.stamp.sec = static_cast<int32_t>(injected_ns / 1000000000LL);
+        img->header.stamp.nanosec =
+            static_cast<uint32_t>(injected_ns % 1000000000LL);
+      }
+    }
     save_jpg(img->header.stamp,img->encoding,img->width,img->height,(void *)&img->data[0]);
     save_yuv(img->header.stamp, (void *)&img->data[0], img->data.size());
     if (pub_info->info_pub_ && pub_info->camera_calibration_info_) {
@@ -799,6 +1039,22 @@ void MipiCamNode::hbmemUpdate(std::shared_ptr<Publisher_hbmem_info> pub_info) {
           static_cast<int64_t>(msg.time_stamp.nanosec);
       if (!pubRateAllow(*pub_info, frame_ts_ns)) {
         return;
+      }
+      // 异常模拟注入点（与 update() 的 ros 通路对称）：
+      // - IMAGE_STALLED：丢弃本帧，loaned 消息随作用域回收、不递增 index
+      // - 时间戳篡改只改本条 loaned 消息的字段，随 publish 生效无残留
+      if (fault_injector_) {
+        publishFaultStatusIfChanged();
+        fault_injector_->anchorImageStream();
+        if (fault_injector_->imageStallActive()) {
+          return;
+        }
+        const int64_t injected_ns = fault_injector_->transformImageTs(frame_ts_ns);
+        if (injected_ns != frame_ts_ns) {
+          msg.time_stamp.sec = static_cast<int32_t>(injected_ns / 1000000000LL);
+          msg.time_stamp.nanosec =
+              static_cast<uint32_t>(injected_ns % 1000000000LL);
+        }
       }
       std::string encode(msg.encoding.begin(), msg.encoding.end());
       save_jpg(msg.time_stamp,encode,msg.width,msg.height,(void *)&msg.data);
@@ -887,11 +1143,27 @@ void MipiCamNode::read_imu_data() {
 
     fill_camera_flu_imu_transform(rt, tf_msg.transform);
     publish_extrinsic = true;
+    struct timespec ts;
+	  clock_gettime(CLOCK_REALTIME, &ts);
+    tf_msg.header.stamp.set__sec(ts.tv_sec);
+    tf_msg.header.stamp.set__nanosec(ts.tv_nsec);
+    if (static_tf_broadcaster_)
+    {
+      static_tf_broadcaster_->sendTransform(tf_msg);
+    }
+
     //saveImuCalibration(imu_calib_file_path_);
   }
   sensor_msgs::msg::Imu imu_msg;
   imu_msg.header.frame_id = "imu_link";
-  imu_sensor::ImuData_T imu_data;
+  // sensor_msgs/Imu 约定：设备不提供姿态估计时，单位四元数 +
+  // orientation_covariance[0] = -1；其余 covariance 保持 0（未知）
+  imu_msg.orientation.w = 1.0;
+  imu_msg.orientation_covariance[0] = -1.0;
+  // 零初始化 + 仅在读成功时发布：read 超时返回 -1 不触碰输出（event/I2C 后端
+  // 契约一致）。此前超时会重复发布上一条（首次迭代为未初始化栈内存）——
+  // I2C 后端在时间戳锚定前可能数秒无数据，该行为必须修复
+  imu_sensor::ImuData_T imu_data{};
 
   // 10-imu-timing：读取环 1Hz 聚合探针（样本数/读失败/样本时戳范围/最大间隔）。
   // 样本时间戳序列由 recorder CSV 全量落盘，探针提供驱动侧计数做对账。
@@ -966,54 +1238,79 @@ void MipiCamNode::read_imu_data() {
   };
 
   while (is_imu_running_ ) {
+    if (fault_injector_) {
+      publishFaultStatusIfChanged();
+    }
     size_t subscriber_count = pub_imu_->get_subscription_count();
     if (subscriber_count > 0) {
-      // 10-imu-timing：读失败不发布（原实现会把上一帧/未初始化数据重发出去）
       if (imu_manager_->read_sensor_data(&imu_data) != 0) {
         ++probe_fail;
-      } else {
-        const long long ts_ns =
-            static_cast<long long>(imu_data.timestamp);
-        if (probe_n == 0) {
-          probe_first_ts = ts_ns;
-        } else {
-          const long long iv = ts_ns - probe_last_ts;
-          if (iv > probe_iv_max_ns) {
-            probe_iv_max_ns = iv;
-          }
-          if (iv < 0) {
-            ++probe_backwards;
-          }
+        continue;   // 读超时/后端锁存错误：本轮不发布
+      }
+      // 异常模拟注入点（发布层，采集通路不动）：
+      // - IMU_STALLED：读后丢弃——继续 read 保持驱动队列新鲜（event 路
+      //   deque 深64≈320ms，不读会积压），恢复瞬间发出的就是新鲜数据，
+      //   不引入"停顿前陈旧数据堆积→时间戳跳变"的二次异常
+      if (fault_injector_) {
+        fault_injector_->anchorImuStream();
+        if (fault_injector_->imuStallActive()) {
+          usleep(1*1000);
+          continue;
         }
-        probe_last_ts = ts_ns;
-        ++probe_n;
-        imu_stat_accum(imu_data);
+      }
+      const long long ts_ns =
+          static_cast<long long>(imu_data.timestamp);
+      if (probe_n == 0) {
+        probe_first_ts = ts_ns;
+      } else {
+        const long long iv = ts_ns - probe_last_ts;
+        if (iv > probe_iv_max_ns) {
+          probe_iv_max_ns = iv;
+        }
+        if (iv < 0) {
+          ++probe_backwards;
+        }
+      }
+      probe_last_ts = ts_ns;
+      ++probe_n;
+      imu_stat_accum(imu_data);
+      // ---- IMU 时间戳 ----
+      // 异常模拟流水线 raw→drift偏移→重复替换 在此统一篡改；
+      // imu_msg 与 tf_msg 共用 sec/nanosec，附属话题(TF//imu_extrinsic)自动跟随
+      int64_t imu_ts_ns = static_cast<int64_t>(imu_data.timestamp);
+      if (fault_injector_) {
+        imu_ts_ns = fault_injector_->transformImuTs(imu_ts_ns);
+      }
+      auto sec = static_cast<int32_t>(imu_ts_ns / 1000000000LL);
+      auto nanosec = static_cast<uint32_t>(
+          imu_ts_ns - static_cast<int64_t>(sec) * 1000000000LL);
+      imu_msg.header.stamp.set__sec(sec);
+      imu_msg.header.stamp.set__nanosec(nanosec);
+      imu_msg.linear_acceleration.x = imu_data.ax;
+      imu_msg.linear_acceleration.y = imu_data.ay;
+      imu_msg.linear_acceleration.z = imu_data.az;
+      imu_msg.angular_velocity.x = imu_data.gx;
+      imu_msg.angular_velocity.y = imu_data.gy;
+      imu_msg.angular_velocity.z = imu_data.gz;
+      pub_imu_->publish(imu_msg);
 
-        // ---- IMU 时间戳 ----
-        auto sec = static_cast<int32_t>(imu_data.timestamp / 1e9);
-        auto nanosec = static_cast<uint32_t>(
-            imu_data.timestamp - sec * 1e9);
-        imu_msg.header.stamp.set__sec(sec);
-        imu_msg.header.stamp.set__nanosec(nanosec);
-        imu_msg.linear_acceleration.x = imu_data.ax;
-        imu_msg.linear_acceleration.y = imu_data.ay;
-        imu_msg.linear_acceleration.z = imu_data.az;
-        imu_msg.angular_velocity.x = imu_data.gx;
-        imu_msg.angular_velocity.y = imu_data.gy;
-        imu_msg.angular_velocity.z = imu_data.gz;
-        pub_imu_->publish(imu_msg);
-
-        // ---- 发布外参（与 IMU 同频，时间戳同步） ----
-        if (publish_extrinsic)
-        {
+      // ---- 发布外参（与 IMU 同频，时间戳同步） ----
+      if (publish_extrinsic)
+      {
+        static bool imu_tf_first = true;
+        auto now_time = std::chrono::system_clock::now();
+        auto interval = std::chrono::duration_cast<std::chrono::milliseconds>(now_time - imu_tf_static_time_).count();
+        if ((imu_tf_first) || (interval >= 1000)) {
+          imu_tf_first = false;
+          imu_tf_static_time_ = now_time;
           tf_msg.header.stamp.set__sec(sec);
           tf_msg.header.stamp.set__nanosec(nanosec);
-
-          if (static_tf_broadcaster_)
-          {
-            static_tf_broadcaster_->sendTransform(tf_msg);
-          }
-          if (pub_imu_extrinsic_)
+  
+          // if (static_tf_broadcaster_)
+          // {
+          //   static_tf_broadcaster_->sendTransform(tf_msg);
+          // }
+          if (pub_imu_extrinsic_ && (pub_imu_extrinsic_->get_subscription_count() > 0))
           {
             pub_imu_extrinsic_->publish(tf_msg);
           }
