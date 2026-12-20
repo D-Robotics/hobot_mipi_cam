@@ -73,6 +73,7 @@ void I2cDevice::close()
         ::close(fd_);
         fd_ = -1;
     }
+    return;
 }
 
 Status I2cDevice::read(uint8_t reg, uint8_t *val) const

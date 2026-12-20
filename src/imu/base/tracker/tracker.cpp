@@ -28,6 +28,7 @@ void TimestampTracker::update_master_timestamp_ns(
 {
     if(master_.first_ts_ns == 0)master_.first_ts_ns = timestamp_ns;
     master_.last_ts_ns = timestamp_ns;
+    return;
 }
 
 uint64_t TimestampTracker::get_slave_timestamp(bool is_fsync, uint64_t *trig_fsync_dt_ns)

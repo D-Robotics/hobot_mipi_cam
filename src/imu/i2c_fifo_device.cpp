@@ -134,6 +134,7 @@ void i2c_fifo_device::set_config(const I2cImuConfig &cfg)
     if (!initialized_) {
         cfg_ = cfg;
     }
+    return;
 }
 
 int i2c_fifo_device::set_path(std::vector<DeviceInfo_T> &dev_info)
@@ -304,6 +305,7 @@ void i2c_fifo_device::pushSample(const ImuData_T &sample)
     }
     que_.push_back(sample);
     cv_.notify_one();
+    return;
 }
 
 void i2c_fifo_device::flushQueue()
@@ -315,6 +317,7 @@ void i2c_fifo_device::flushQueue()
                     que_.size());
         que_.clear();
     }
+    return;
 }
 
 void i2c_fifo_device::pollThread()
@@ -470,6 +473,7 @@ void i2c_fifo_device::pollThread()
             flushQueue();
         }
     }
+    return;
 }
 
 int i2c_fifo_device::read_data(ImuData_T *imu_data)
@@ -497,6 +501,7 @@ void i2c_fifo_device::update_master_timestamp_ns(uint64_t lock_ts,
     // 输出域。NTP 步进只改变 offset，不触碰锁相环，无需（也不会）触发
     // flush——已入队样本保留入队时刻纪元，与图像流步进边界的帧行为一致
     tracker_->update_master_timestamp_ns(lock_ts, out_ts);
+    return;
 }
 
 int i2c_fifo_device::deinit()

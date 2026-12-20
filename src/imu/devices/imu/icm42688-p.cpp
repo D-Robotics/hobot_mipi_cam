@@ -285,6 +285,7 @@ Status start(base::I2cDevice &bus)
 void stop(base::I2cDevice &bus)
 {
     bus.update(kFifoConfig, 0xC0, 0x00);
+    return;
 }
 
 Status read(base::I2cDevice &bus, ImuHwFifo16Packet *out, std::size_t cap, std::size_t *n_out)
@@ -352,6 +353,7 @@ void deinit(base::I2cDevice &bus)
     select_bank(bus, 0);
     bus.update(kFifoConfig, 0xC0, 0x00);
     bus.update(kPwrMgmt0, 0x3F, 0x00);
+    return;
 }
 
 } // namespace

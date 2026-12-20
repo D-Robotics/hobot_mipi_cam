@@ -84,6 +84,7 @@ void SoftAnchorTracker::update_master_timestamp_ns(uint64_t lock_ts_ns,
     last_master_wall_ns_ = now_wall;
 
     inner_.update_master_timestamp_ns(lock_ts_ns);
+    return;
 }
 
 uint64_t SoftAnchorTracker::get_slave_timestamp(bool is_fsync,
@@ -196,6 +197,7 @@ void SoftAnchorTracker::note_rt_offset_sample(int64_t rt_minus_mono_ns)
                 "NTP clock step detected (%+.3f s): acquisition-mode "
                 "output-domain offset re-anchored immediately",
                 static_cast<double>(dev) / 1e9);
+    return;
 }
 
 int64_t SoftAnchorTracker::lock_to_out_offset_ns() const
