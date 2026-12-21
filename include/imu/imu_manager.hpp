@@ -42,6 +42,8 @@ class ImuManager {
   int read_sensor_data(ImuData_T* data);
   void release_sensor();
 
+  /// 当前 IMU 数据通路（eval 探针用）："event"/"iio"/"split"/"none"
+  std::string source_name() const;
   /// 配置 IMU 采样率（Hz），须在 init_sensor() 前调用；0 = 沿用驱动默认。
   /// event 通路转给 event_device；I2C 兜底通路作为 ODR（模型不支持时降 200）。
   void set_sample_rate(int hz) { sample_rate_hz_ = hz; }

@@ -13,10 +13,14 @@
 // limitations under the License.
 
 #include "hobot_mipi_node.hpp"
+#include "hobot_mipi_eval_log.hpp"
+using mipi_cam::eval::EVAL_EV_IMU_ERROR;
+using mipi_cam::eval::EVAL_EV_PUB_OUT;
 
 #include <sstream>
 #include <stdarg.h>
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -33,6 +37,8 @@ MipiCamNode::MipiCamNode(const rclcpp::NodeOptions& node_options)
     : m_bIsInit(0),
       Node("mipi_cam", node_options),
       camera_calibration_info_(new sensor_msgs::msg::CameraInfo()) {
+  // [EVAL] startup 基准：构造函数起始（CLOCK_MONOTONIC 纳秒）
+  startup_t0_ns_ = mipi_cam::eval::eval_now_mono_ns();
   nodePare_ = std::make_shared<struct NodePara>();
 
   std::string tros_distro = std::string(std::getenv("TROS_DISTRO")? std::getenv("TROS_DISTRO") : "");
@@ -100,6 +106,9 @@ MipiCamNode::MipiCamNode(const rclcpp::NodeOptions& node_options)
   this->declare_parameter<int>("stream_mode", nodePare_->stream_mode_);
   this->declare_parameter<bool>("sub_stream_enable", nodePare_->sub_stream_enable_);
   this->declare_parameter<std::string>("imu_calib_file", "config/imu_calibration.yaml");
+  // 评测埋点开关（默认关闭，见 hobot_mipi_eval_log.hpp 输出契约）
+  this->declare_parameter<bool>("eval_log_enable", false);
+  this->declare_parameter<std::string>("eval_log_events", "all");
 
   this->get_parameter<std::string>("frame_id", frame_id_);
   this->get_parameter<std::string>("io_method", io_method_name_);
@@ -147,6 +156,16 @@ MipiCamNode::MipiCamNode(const rclcpp::NodeOptions& node_options)
   nodePare_->sub_framerate_ = static_cast<int>(sub_framerate);
 
   this->get_parameter<std::string>("imu_calib_file", imu_calib_file_path_);
+
+  // 配置评测埋点单例（平台后端经 EVAL_LOG 宏读取，零侵入：默认关闭）
+  mipi_cam::eval::EvalLog::instance().configure(
+      this->get_parameter("eval_log_enable").as_bool(),
+      mipi_cam::eval::eval_event_mask_from_names(
+          this->get_parameter("eval_log_events").as_string()));
+  // [EVAL] startup: node_init（t0_ns 为构造函数起始，供后续阶段计算相对耗时）
+  EVAL_LOG(mipi_cam::eval::EVAL_EV_STARTUP,
+           "stage=node_init pipe=- t0_ns=%lld",
+           static_cast<long long>(startup_t0_ns_));
 
   nodePare_->sync_awb_ = this->declare_parameter<bool>("sync_awb", false);
   nodePare_->sync_ccm_ = this->declare_parameter<bool>("sync_ccm", false);
@@ -323,9 +342,17 @@ MipiCamNode::~MipiCamNode() {
 
 void MipiCamNode::init() {
   if (m_bIsInit) return;
+  EVAL_LOG(mipi_cam::eval::EVAL_EV_STARTUP, "stage=node_init_call_begin pipe=-");
   imu_tf_static_time_ = std::chrono::system_clock::now();
   mipiCam_ptr_ = MipiCam::create_mipicam();
-  if (!mipiCam_ptr_ || mipiCam_ptr_->init(nodePare_)) {
+  EVAL_LOG(mipi_cam::eval::EVAL_EV_STARTUP, "stage=backend_init_begin pipe=-");
+  int backend_init_ret = -1;
+  if (mipiCam_ptr_) {
+    backend_init_ret = mipiCam_ptr_->init(nodePare_);
+  }
+  EVAL_LOG(mipi_cam::eval::EVAL_EV_STARTUP,
+           "stage=backend_init_end pipe=- ret=%d", backend_init_ret);
+  if (!mipiCam_ptr_ || backend_init_ret) {
     RCLCPP_ERROR_ONCE(rclcpp::get_logger("mipi_node"),
                       "[%s]->mipinode init failure.\n",
                       __func__);
@@ -520,8 +547,12 @@ void MipiCamNode::init() {
         "/mipi_cam_fault_status", 10);
   }
 
+  EVAL_LOG(mipi_cam::eval::EVAL_EV_STARTUP, "stage=backend_start_begin pipe=-");
+  int backend_start_ret = mipiCam_ptr_->start();
+  EVAL_LOG(mipi_cam::eval::EVAL_EV_STARTUP,
+           "stage=backend_start_end pipe=- ret=%d", backend_start_ret);
+  if (0 != backend_start_ret) {
   // start the camera（lpwm 使能：握手后；否则：立即）
-  if (0 != mipiCam_ptr_->start()) {
     RCLCPP_ERROR_ONCE(rclcpp::get_logger("mipi_node"),
                       "mipi camera start failed!");
     rclcpp::shutdown();
@@ -686,6 +717,9 @@ void MipiCamNode::init() {
     }
     is_imu_running_ = true;
     imu_timer_.emplace_back(std::make_shared<std::thread>([this]() { while(rclcpp::ok()) {this->read_imu_data();}}));
+  } else if (!imu_type_.empty()) {
+    // 评测埋点：imu_error（指定了 imu_type 但初始化失败）
+    EVAL_LOG(EVAL_EV_IMU_ERROR, "err=imu_init_fail detail=type_%s", imu_type_.c_str());
   } else {
     // 启动过程收尾：三种方式（event→IIO→I2C）均未成功，节点以纯相机模式继续
     RCLCPP_WARN(this->get_logger(),
@@ -693,6 +727,7 @@ void MipiCamNode::init() {
                 "failed), node continues camera-only");
   }
 
+  EVAL_LOG(mipi_cam::eval::EVAL_EV_STARTUP, "stage=node_init_call_end pipe=-");
 }
 
 void MipiCamNode::init_publisher(std::shared_ptr<Publisher_info> Pub_info, std::string topic, std::string topic_type,
@@ -907,6 +942,8 @@ void MipiCamNode::update(std::shared_ptr<Publisher_info> pub_info) {
       }
       return;
     }
+    // 08-device-latency：发布线程真正取到帧的时刻（含队列等待）
+    const uint64_t deq_mono = mipi_cam::eval::eval_now_mono_ns();
     // 帧率控制：按目标帧率抽帧，未到发布间隔的帧直接丢弃
     const int64_t frame_ts_ns =
         static_cast<int64_t>(img->header.stamp.sec) * 1000000000LL +
@@ -951,6 +988,18 @@ void MipiCamNode::update(std::shared_ptr<Publisher_info> pub_info) {
     auto frame_id = pub_info->frame_id;
     auto ts = img->header.stamp;
     pub_info->image_pub_->publish(std::move(img));
+    // 评测埋点：startup first_pub（每个 publisher 首次发布，供首帧启动时间）
+    if (!pub_info->first_pub_logged_) {
+      pub_info->first_pub_logged_ = true;
+      EVAL_LOG(mipi_cam::eval::EVAL_EV_STARTUP,
+               "stage=first_pub pipe=- topic=%s channel=%s",
+               pub_info->image_pub_->get_topic_name(), channel.c_str());
+    }
+    // 评测埋点：pub_out（发布完成时刻，帧 ts 见帧内时间戳）
+    EVAL_LOG(EVAL_EV_PUB_OUT, "topic=%s ts_frame=%lld deq_mono=%llu",
+             pub_info->image_pub_->get_topic_name(),
+             static_cast<long long>(ts.sec) * 1000000000LL + ts.nanosec,
+             static_cast<unsigned long long>(deq_mono));
     RCLCPP_INFO(rclcpp::get_logger("mipi_node"),
       "Published image on channel: %s, frame_id: %s, ts: %d.%d, delay: %.3f sec",
       channel.c_str(), frame_id.c_str(),
@@ -981,6 +1030,8 @@ void MipiCamNode::hbmemUpdate(std::shared_ptr<Publisher_hbmem_info> pub_info) {
         }
         return;
       }
+      // 08-device-latency：发布线程真正取到帧的时刻（含队列等待）
+      const uint64_t deq_mono = mipi_cam::eval::eval_now_mono_ns();
       // 帧率控制：按目标帧率抽帧，未到发布间隔的帧丢弃
       // (loaned消息随作用域回收，不publish、不递增index)
       const int64_t frame_ts_ns =
@@ -1017,7 +1068,24 @@ void MipiCamNode::hbmemUpdate(std::shared_ptr<Publisher_hbmem_info> pub_info) {
         pub_info->camera_calibration_info2_->header.stamp = msg.time_stamp;
         pub_info->info_pub2_->publish(*pub_info->camera_calibration_info2_);
       }
+      // 评测埋点数据先取（publish 后 loanedMsg 已移交）
+      const uint32_t pub_seq = pub_info->mSendIdx - 1;
+      const int64_t pub_ts_ns =
+          static_cast<long long>(msg.time_stamp.sec) * 1000000000LL +
+          static_cast<long long>(msg.time_stamp.nanosec);
       pub_info->publisher_hbmem_->publish(std::move(loanedMsg));
+      // 评测埋点：startup first_pub（每个 publisher 首次发布）
+      if (!pub_info->first_pub_logged_) {
+        pub_info->first_pub_logged_ = true;
+        EVAL_LOG(mipi_cam::eval::EVAL_EV_STARTUP,
+                 "stage=first_pub pipe=- topic=%s channel=%s",
+                 pub_info->publisher_hbmem_->get_topic_name(),
+                 pub_info->topic_type.c_str());
+      }
+      // 评测埋点：pub_out（hbmem 通路，序号由订阅端校验连续性）
+      EVAL_LOG(EVAL_EV_PUB_OUT, "topic=%s seq=%u ts_frame=%lld deq_mono=%llu",
+               pub_info->publisher_hbmem_->get_topic_name(), pub_seq, pub_ts_ns,
+               static_cast<unsigned long long>(deq_mono));
 
     } else {
       RCLCPP_INFO(rclcpp::get_logger("mipi_node"),
@@ -1097,6 +1165,78 @@ void MipiCamNode::read_imu_data() {
   // I2C 后端在时间戳锚定前可能数秒无数据，该行为必须修复
   imu_sensor::ImuData_T imu_data{};
 
+  // 10-imu-timing：读取环 1Hz 聚合探针（样本数/读失败/样本时戳范围/最大间隔）。
+  // 样本时间戳序列由 recorder CSV 全量落盘，探针提供驱动侧计数做对账。
+  uint64_t probe_n = 0, probe_fail = 0, probe_backwards = 0;
+  long long probe_first_ts = -1, probe_last_ts = -1, probe_iv_max_ns = -1;
+  auto imu_probe_flush = [&](const char *src) {
+    if (probe_n == 0 && probe_fail == 0) {
+      return;
+    }
+    EVAL_LOG(mipi_cam::eval::EVAL_EV_IMU_PROBE,
+             "src=%s n=%llu rd_fail=%llu ts_first=%lld ts_last=%lld "
+             "iv_max_ns=%lld iv_backwards=%llu",
+             src, static_cast<unsigned long long>(probe_n),
+             static_cast<unsigned long long>(probe_fail),
+             probe_first_ts, probe_last_ts, probe_iv_max_ns,
+             static_cast<unsigned long long>(probe_backwards));
+    probe_n = probe_fail = probe_backwards = 0;
+    probe_first_ts = probe_last_ts = -1;
+    probe_iv_max_ns = -1;
+  };
+  auto last_flush_mono = mipi_cam::eval::eval_now_mono_ns();
+
+  // 11-imu-validity：六轴窗口统计（mean/std，Welford 在线算法避免存 200 样本）。
+  // cal 为 EEPROM 标定加载状态；nan/inf 计非法值（isfinite 判 NaN 与 ±Inf）。
+  uint64_t stat_n = 0, stat_nan = 0, stat_inf = 0;
+  double m_ax = 0, m_ay = 0, m_az = 0, m_gx = 0, m_gy = 0, m_gz = 0;
+  double s_ax = 0, s_ay = 0, s_az = 0, s_gx = 0, s_gy = 0, s_gz = 0;
+  bool stat_cal = false, stat_cal_seen = false, stat_cal_flipped = false;
+  auto imu_stat_accum = [&](const imu_sensor::ImuData_T &d) {
+    if (!stat_cal_seen) {
+      stat_cal = imu_manager_->hasValidCalibration();
+      stat_cal_seen = true;
+    } else if (imu_manager_->hasValidCalibration() != stat_cal) {
+      stat_cal_flipped = true;   // 中途翻转：本窗口标记 cal=-1
+    }
+    const double v[6] = {d.ax, d.ay, d.az, d.gx, d.gy, d.gz};
+    for (double x : v) {
+      if (std::isnan(x)) { ++stat_nan; return; }
+      if (std::isinf(x)) { ++stat_inf; return; }
+    }
+    double *mean[6] = {&m_ax, &m_ay, &m_az, &m_gx, &m_gy, &m_gz};
+    double *m2[6]   = {&s_ax, &s_ay, &s_az, &s_gx, &s_gy, &s_gz};
+    ++stat_n;
+    for (int i = 0; i < 6; ++i) {
+      const double delta = v[i] - *mean[i];
+      *mean[i] += delta / static_cast<double>(stat_n);
+      *m2[i] += delta * (v[i] - *mean[i]);
+    }
+  };
+  auto imu_stat_flush = [&]() {
+    if (stat_n == 0 && stat_nan == 0 && stat_inf == 0) {
+      return;
+    }
+    const double var_div = stat_n > 1 ? static_cast<double>(stat_n - 1) : 1.0;
+    EVAL_LOG(mipi_cam::eval::EVAL_EV_IMU_STAT,
+             "cal=%d n=%llu nan=%llu inf=%lld "
+             "ax=%.4f ay=%.4f az=%.4f gx=%.5f gy=%.5f gz=%.5f "
+             "sax=%.4f say=%.4f saz=%.4f sgx=%.5f sgy=%.5f sgz=%.5f",
+             stat_cal_flipped ? -1 : (stat_cal ? 1 : 0),
+             static_cast<unsigned long long>(stat_n),
+             static_cast<unsigned long long>(stat_nan),
+             static_cast<long long>(stat_inf),
+             m_ax, m_ay, m_az, m_gx, m_gy, m_gz,
+             std::sqrt(s_ax / var_div), std::sqrt(s_ay / var_div),
+             std::sqrt(s_az / var_div), std::sqrt(s_gx / var_div),
+             std::sqrt(s_gy / var_div), std::sqrt(s_gz / var_div));
+    stat_n = stat_nan = stat_inf = 0;
+    m_ax = m_ay = m_az = m_gx = m_gy = m_gz = 0;
+    s_ax = s_ay = s_az = s_gx = s_gy = s_gz = 0;
+    stat_cal_seen = false;
+    stat_cal_flipped = false;
+  };
+
   while (is_imu_running_ ) {
     if (fault_injector_) {
       publishFaultStatusIfChanged();
@@ -1104,6 +1244,7 @@ void MipiCamNode::read_imu_data() {
     size_t subscriber_count = pub_imu_->get_subscription_count();
     if (subscriber_count > 0) {
       if (imu_manager_->read_sensor_data(&imu_data) != 0) {
+        ++probe_fail;
         continue;   // 读超时/后端锁存错误：本轮不发布
       }
       // 异常模拟注入点（发布层，采集通路不动）：
@@ -1117,6 +1258,22 @@ void MipiCamNode::read_imu_data() {
           continue;
         }
       }
+      const long long ts_ns =
+          static_cast<long long>(imu_data.timestamp);
+      if (probe_n == 0) {
+        probe_first_ts = ts_ns;
+      } else {
+        const long long iv = ts_ns - probe_last_ts;
+        if (iv > probe_iv_max_ns) {
+          probe_iv_max_ns = iv;
+        }
+        if (iv < 0) {
+          ++probe_backwards;
+        }
+      }
+      probe_last_ts = ts_ns;
+      ++probe_n;
+      imu_stat_accum(imu_data);
       // ---- IMU 时间戳 ----
       // 异常模拟流水线 raw→drift偏移→重复替换 在此统一篡改；
       // imu_msg 与 tf_msg 共用 sec/nanosec，附属话题(TF//imu_extrinsic)自动跟随
@@ -1159,11 +1316,20 @@ void MipiCamNode::read_imu_data() {
           }
         }
       }
+      const uint64_t now = mipi_cam::eval::eval_now_mono_ns();
+      if (now - last_flush_mono >= 1000000000ULL) {
+        imu_probe_flush(imu_manager_->source_name().c_str());
+        imu_stat_flush();
+        last_flush_mono = now;
+      }
     } else {
       usleep(1000*1000);
     }
     usleep(1*1000);
   }
+  // 终末 flush：最后一窗口（可能不足 1s）也要计入对账
+  imu_probe_flush(imu_manager_ ? imu_manager_->source_name().c_str() : "none");
+  imu_stat_flush();
 }
 
 
