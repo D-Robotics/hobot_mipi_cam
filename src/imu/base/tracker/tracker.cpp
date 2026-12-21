@@ -28,6 +28,7 @@ void TimestampTracker::update_master_timestamp_ns(
 {
     if(master_.first_ts_ns == 0)master_.first_ts_ns = timestamp_ns;
     master_.last_ts_ns = timestamp_ns;
+    return;
 }
 
 uint64_t TimestampTracker::get_slave_timestamp(bool is_fsync, uint64_t *trig_fsync_dt_ns)
@@ -99,9 +100,12 @@ uint64_t TimestampTracker::get_slave_timestamp(bool is_fsync, uint64_t *trig_fsy
                 const int64_t previous_anchor_ns = slave_.last_fsync_ts_ns;
                 const int64_t period_ns = slave_.period_ns;
                 const int64_t measured_ns = (anchor_ns - previous_anchor_ns) / slave_.sample_count;
-                const auto correction_ns = static_cast<int64_t>(
-                    pi_controller_.update(measured_ns - period_ns, 1.0));
-                slave_.period_ns = static_cast<uint32_t>(period_ns + correction_ns);
+                double correction_rate = std::abs(measured_ns - period_ns) / period_ns;
+                if (correction_rate < 0.3) {
+                    const auto correction_ns = static_cast<int64_t>(
+                        pi_controller_.update(measured_ns - period_ns, 1.0));
+                    slave_.period_ns = static_cast<uint32_t>(period_ns + correction_ns);
+                }
             }
 
             // Update the state

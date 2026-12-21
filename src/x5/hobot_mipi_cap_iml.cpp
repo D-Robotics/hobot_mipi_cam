@@ -562,6 +562,7 @@ void HobotMipiCapIml::setFrameTsHook(
     std::function<void(uint64_t, uint64_t)> hook) {
 	std::lock_guard<std::mutex> lk(frame_ts_hook_mtx_);
 	frame_ts_hook_ = std::move(hook);
+	return;
 }
 
 std::shared_ptr<VideoBuffer> HobotMipiCapIml::getFrame(std::string channel) {
@@ -680,7 +681,7 @@ int HobotMipiCapIml::getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::
 		buff_ptr->timestamp = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time / 2;
 		buff_ptr->master_out_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time;
 	}
-	buff_ptr->lock_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time;
+	buff_ptr->lock_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - exposure_time;
 			
 	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
 			"capture a frame, handle: %llu, id: %d, timestamps: %f, current uptime: %f, upts_diff: %f, sys_timestamps: %f, HW timestamp: %f, trig timestamp: %f,"
@@ -889,6 +890,7 @@ static void print_lpwm_attr(vin_node_attr_t *vin_node_attr) {
     vin_node_attr->lpwm_attr.lpwm_chn_attr[i].duty_time, vin_node_attr->lpwm_attr.lpwm_chn_attr[i].threshold,
     vin_node_attr->lpwm_attr.lpwm_chn_attr[i].adjust_step);
   }
+  return;
 }
 
 int HobotMipiCapIml::creat_vin_node(pipe_contex_t *pipe_contex) {
@@ -1694,6 +1696,7 @@ void HobotMipiCapIml::listMipiHost(std::vector<int> &mipi_hosts,
       mipi_host_fd.close();
     }
   }
+  return;
 }
 
 bool HobotMipiCapIml::detectSensor(SENSOR_ID_T &sensor_info, int i2c_bus) {
@@ -2173,5 +2176,6 @@ void HobotMipiCapIml::sync_awb_ae_task() {
       std::cout << std::flush;
     }
   }
+  return;
 }
 }  // namespace mipi_cam

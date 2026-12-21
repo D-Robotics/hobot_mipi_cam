@@ -216,6 +216,7 @@ void ImuManager::update_master_timestamp_ns(uint64_t lock_ts, uint64_t out_ts) {
     if (i2c_handle_ != nullptr) {
         i2c_handle_->update_master_timestamp_ns(lock_ts, out_ts);
     }
+    return;
 }
 
 bool ImuManager::isI2cBackend() const {
@@ -251,6 +252,7 @@ void ImuManager::init_iio_fallback() {
             backend_name_ = iio_type + " (degraded)";
         }
     }
+    return;
 }
 
 // 初始化指定类型的传感器
@@ -357,6 +359,7 @@ void ImuManager::release_sensor() {
     i2c_handle_.reset();
     degraded_to_iio_ = false;
     backend_name_.clear();
+    return;
 }
 
 std::shared_ptr<imu_base> ImuManager::createImuDevice(const std::string &dev_name) {

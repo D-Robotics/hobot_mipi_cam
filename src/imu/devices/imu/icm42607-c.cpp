@@ -343,6 +343,7 @@ void deinit(base::I2cDevice &bus)
     // 优雅关闭：停止 FIFO -> 给传感器断电
     bus.update(kFifoConfig1, 0x03, 0x01);
     bus.update(kPwrMgmt0, 0x0F, 0x00);
+    return;
 }
 
 } // namespace
