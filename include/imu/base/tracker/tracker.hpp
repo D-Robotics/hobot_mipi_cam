@@ -79,13 +79,13 @@ private:
         uint64_t last_trig_fsync_dt_ns = 0;           // the trigger-time delta of the previous FSYNC frame 上一帧 FSYNC 帧的触发时间间隔
         uint64_t first_trig_fsync_dt_ns = UINT64_MAX; // the first dt 第一个 dt。
 
-        uint32_t sample_count = 0;                    // slave clock sample count, used for the PTP computation slave 时钟数量统计，用于 PTP 计算
-        uint32_t fsync_count = 0;                     // slave clock FSYNC count, used for the PTP computation slave 时钟数量统计，用于 PTP 计算。
+        uint64_t sample_count = 0;                    // slave clock sample count, used for the PTP computation slave 时钟数量统计，用于 PTP 计算
+        uint64_t fsync_count = 0;                     // slave clock FSYNC count, used for the PTP computation slave 时钟数量统计，用于 PTP 计算。
 
-        uint32_t period_ns = 0;                       // slave clock period, updated in real time slave 时钟周期，实时更新。
+        uint64_t period_ns = 0;                       // slave clock period, updated in real time slave 时钟周期，实时更新。
     };
 
-    uint32_t master_cycle_ns_;
+    uint64_t master_cycle_ns_;
     MasterState master_;
     SlaveState slave_;
 

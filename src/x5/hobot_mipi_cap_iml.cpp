@@ -609,6 +609,7 @@ void HobotMipiCapIml::setFrameTsHook(
     std::function<void(uint64_t, uint64_t)> hook) {
 	std::lock_guard<std::mutex> lk(frame_ts_hook_mtx_);
 	frame_ts_hook_ = std::move(hook);
+	return;
 }
 
 std::shared_ptr<VideoBuffer> HobotMipiCapIml::getFrame(std::string channel) {
@@ -744,8 +745,9 @@ int HobotMipiCapIml::getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::
 		buff_ptr->timestamp = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time / 2;
 		buff_ptr->master_out_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time;
 	}
-	buff_ptr->lock_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time;
 
+	buff_ptr->lock_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - exposure_time;
+	
 	// 05-exposure：曝光/触发直接证据。打点在 hbn_vnode_getframe 返回后、
 	// memcpy 之前，避免拷贝耗时污染硬件时戳；exp_us 用 int64 计算，
 	// trig 无效时按既有口径记 0（trig_valid 已单独给出）。
@@ -1056,6 +1058,7 @@ static void print_lpwm_attr(vin_node_attr_t *vin_node_attr) {
     vin_node_attr->lpwm_attr.lpwm_chn_attr[i].duty_time, vin_node_attr->lpwm_attr.lpwm_chn_attr[i].threshold,
     vin_node_attr->lpwm_attr.lpwm_chn_attr[i].adjust_step);
   }
+  return;
 }
 
 int HobotMipiCapIml::creat_vin_node(pipe_contex_t *pipe_contex) {
@@ -1861,6 +1864,7 @@ void HobotMipiCapIml::listMipiHost(std::vector<int> &mipi_hosts,
       mipi_host_fd.close();
     }
   }
+  return;
 }
 
 bool HobotMipiCapIml::detectSensor(SENSOR_ID_T &sensor_info, int i2c_bus) {
@@ -2340,5 +2344,6 @@ void HobotMipiCapIml::sync_awb_ae_task() {
       std::cout << std::flush;
     }
   }
+  return;
 }
 }  // namespace mipi_cam

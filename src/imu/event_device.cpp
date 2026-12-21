@@ -302,6 +302,7 @@ static void findIioDeviceDirs(const std::string &iio_dev, std::string &accel_dir
     }
   }
   closedir(dp);
+  return;
 }
 
 // 由族配置构造两路速率属性路径（accel/gyro 各一）：
@@ -631,6 +632,7 @@ void event_device::restore_sample_rate() {
                 orig_accel_rate_mhz_ % 1000, orig_gyro_rate_mhz_ / 1000,
                 orig_gyro_rate_mhz_ % 1000);
   }
+  return;
 }
 
 int event_device::init() {
@@ -846,6 +848,7 @@ void event_device::pollThread() {
   }
   close(ep_fd_);
   ep_fd_ = -1;
+  return;
 }
 
 // 驱动 event 通道卡死时的自愈（只做安全动作）：
@@ -897,6 +900,7 @@ void event_device::recoverEventChannel() {
     epev.data.fd = event_fd_;
     epoll_ctl(ep_fd_, EPOLL_CTL_ADD, event_fd_, &epev);
   }
+  return;
 }
 
 void event_device::pushFrame(const EventFrame &frame) {
@@ -912,6 +916,7 @@ void event_device::pushFrame(const EventFrame &frame) {
   }
   que_.push_back(frame);
   cv_.notify_one();
+  return;
 }
 
 // ========== read_data（消费者，有界阻塞） ==========
