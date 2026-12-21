@@ -1046,10 +1046,12 @@ int HobotMipiCapIml::getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::
 	//*timestamp = out_img.info.tv.tv_sec * 1e9 + out_img.info.tv.tv_usec * 1e3;
 	struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
+	uint64_t  sys_timestamps_int= ts.tv_sec * 1e9 + ts.tv_nsec;
 	struct timespec upts;
 	clock_gettime(CLOCK_MONOTONIC, &upts);
 	uint64_t upts_ts_offset = (ts.tv_sec - upts.tv_sec) * 1e9 + (ts.tv_nsec - upts.tv_nsec);
-	uint64_t laps_ns = ts.tv_sec * 1e9 + ts.tv_nsec - out_img.info.sys_timestamps;
+	//uint64_t laps_ns = ts.tv_sec * 1e9 + ts.tv_nsec - out_img.info.sys_timestamps;
+	uint64_t laps_ns = 0;
  
 
 	uint64_t exposure_time = 8 * 1e6;  
@@ -1065,7 +1067,7 @@ int HobotMipiCapIml::getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::
   //  tv means hardware timestamp when the frame is obtained
   //  trig_tv means hardware timestamp when the frame is triggered by the external trigger
   double timestamps = out_img.info.timestamps * 1e-9;
-	double sys_timestamps = out_img.info.sys_timestamps * 1e-9;
+  double sys_timestamps = sys_timestamps_int * 1e-9;
   double hw_timestamp = out_img.info.tv.tv_sec + (double)out_img.info.tv.tv_usec * 1e-6;
   double tri_timestamp = out_img.info.trig_tv.tv_sec + (double)out_img.info.trig_tv.tv_usec * 1e-6;
   double current_ts =  ts.tv_sec + (double)ts.tv_nsec * 1e-9;
@@ -1074,8 +1076,8 @@ int HobotMipiCapIml::getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::
   
   buff_ptr->frame_id = out_img.info.frame_id;
   if ("realtime" == cap_info_.frame_ts_type_) {
-		buff_ptr->timestamp = out_img.info.sys_timestamps - exposure_time / 2;
-		buff_ptr->master_out_ts_ns = out_img.info.sys_timestamps - exposure_time;
+		buff_ptr->timestamp = sys_timestamps_int - exposure_time / 2;
+		buff_ptr->master_out_ts_ns = sys_timestamps_int - exposure_time;
 
   } else {
 		buff_ptr->timestamp = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time / 2;
@@ -1123,10 +1125,12 @@ int HobotMipiCapIml::copyGroupFrameToBuffer(const hbn_vnode_image_group_t &out_i
 	hb_mem_invalidate_buf_with_vaddr((uint64_t)graph.virt_addr[1], graph.size[1]);
 	struct timespec ts;
 	clock_gettime(CLOCK_REALTIME, &ts);
+	uint64_t  sys_timestamps_int= ts.tv_sec * 1e9 + ts.tv_nsec;
 	struct timespec upts;
 	clock_gettime(CLOCK_MONOTONIC, &upts);
 	uint64_t upts_ts_offset = (ts.tv_sec - upts.tv_sec) * 1e9 + (ts.tv_nsec - upts.tv_nsec);
-	uint64_t laps_ns = ts.tv_sec * 1e9 + ts.tv_nsec - out_img.info.sys_timestamps;
+	//uint64_t laps_ns = ts.tv_sec * 1e9 + ts.tv_nsec - out_img.info.sys_timestamps;
+	uint64_t laps_ns = 0;
 
 	uint64_t exposure_time = 8 * 1e6;  
 	if (cap_info_.lpwm_enable_ && out_img.info.trig_tv.tv_sec != 0 && 
@@ -1140,7 +1144,7 @@ int HobotMipiCapIml::copyGroupFrameToBuffer(const hbn_vnode_image_group_t &out_i
 	//  tv means hardware timestamp when the frame is obtained
 	//  trig_tv means hardware timestamp when the frame is triggered by the external trigger
 	double timestamps = out_img.info.timestamps * 1e-9;
-	double sys_timestamps = out_img.info.sys_timestamps * 1e-9;
+	double sys_timestamps = sys_timestamps_int * 1e-9;
 	double hw_timestamp = out_img.info.tv.tv_sec + (double)out_img.info.tv.tv_usec * 1e-6;
 	double tri_timestamp = out_img.info.trig_tv.tv_sec + (double)out_img.info.trig_tv.tv_usec * 1e-6;
 	double current_ts =  ts.tv_sec + (double)ts.tv_nsec * 1e-9;
@@ -1149,8 +1153,8 @@ int HobotMipiCapIml::copyGroupFrameToBuffer(const hbn_vnode_image_group_t &out_i
 
 	buff_ptr->frame_id = out_img.info.frame_id;
 	if ("realtime" == cap_info_.frame_ts_type_) {
-		buff_ptr->timestamp = out_img.info.sys_timestamps - exposure_time / 2;
-		buff_ptr->master_out_ts_ns = out_img.info.sys_timestamps - exposure_time;
+		buff_ptr->timestamp = sys_timestamps_int - exposure_time / 2;
+		buff_ptr->master_out_ts_ns = sys_timestamps_int - exposure_time;
 
 	} else {
 		buff_ptr->timestamp = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time / 2;

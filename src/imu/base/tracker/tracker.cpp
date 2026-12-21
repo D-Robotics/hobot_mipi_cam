@@ -10,6 +10,8 @@
  */
 #include "base/tracker/tracker.hpp"
 #include <cstdio>
+#include <cmath>
+#include <cstdlib> 
 
 namespace dsc {
 namespace base {
