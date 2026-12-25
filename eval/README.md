@@ -134,6 +134,11 @@ colcon build --base-paths eval --build-base build_eval --install-base install \
 # recorder 含 hbmem 订阅需 hbm_img_msgs（tros_ws/install 已有，CMake QUIET 探测）
 ```
 
+docker 容器下的编译命令
+```bash
+./robot_dev_config/build.sh -p X5 -r "--base-paths src/box/hobot_sensor/hobot_mipi_cam/eval --packages-select mipi_cam_eval"
+```
+
 ## 已知坑位（都踩过，改前先读）
 
 1. **bash 脚本禁用 `set -u`**：humble `setup.bash` 引用未定义变量会被 -u 静默终止。
