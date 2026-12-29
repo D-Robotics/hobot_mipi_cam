@@ -1,4 +1,15 @@
 # Changelog for package mipi_cam
+tros_2.5.8 (2026-12-29)
+------------------
+1. X5增加板载icm42688 IMU数据发布（event后端，支持采样率与tf_static推送频率配置）。
+2. 增加I2C FIFO IMU后端与camera-IMU时间同步（imu_sync_mode=sdk，FSYNC握手启动，相机先于IMU初始化）。
+3. IMU/图像时间戳增加NTP免疫双域方案（输出域帧戳+lock_ts_ns锁相域帧戳），并修复S600平台时间戳域bug。
+4. X5/S100/S600采集线程改为在init创建并与vflow启动同步放行，稳定启动时序。
+5. S600增加双目+双码流支持。
+6. 修复子码流CameraInfo的P矩阵skew项缩放；右目P改为纯内参左3x3发布。
+7. S100/S600双目启动探测到sc230ai-30fps且标定文件缺失时，回退读联合EEPROM双目标定（同步自X5）。
+8. 新增评测工程（eval/）：X5评测轮次01-07、hbmem零拷贝路径评测、imu_latency_test延迟测试。
+
 tros_2.5.7 (2026-11-05)
 ------------------
 1. 重构S100的双目+双码流的方案。
