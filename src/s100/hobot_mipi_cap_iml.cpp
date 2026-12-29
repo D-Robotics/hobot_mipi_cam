@@ -245,6 +245,11 @@ int HobotMipiCapIml::mipi_init(MIPI_CAP_INFO_ST &info) {
 				awb_otp_data_ = cal_params[0].awb_otp_data_;
 			}
 		}
+		// sc230ai双目模组(联合EEPROM)：文件标定缺失时回退读EEPROM双目标定(同步自X5)
+		if ((cam_info_.size() != 2) &&
+			(strcasecmp(sensor_cfg->sensor_name, "sc230ai-30fps") == 0)) {
+			calibration_instance.getDualCamCalibrationFromEeprom_230ai(cam_info_);
+		}
 		// stream_mode_==1且需旋转(场景5)：先在源分辨率生成纯旋转bin(GDC_r)，矫正bin以pre_rotation
 		// 作用于已旋转图像(与X5 mode-1一致)；mode-0的旋转折入矫正bin(不生成GDC_r)；矫正bin失败时
 		// 旋转bin保留入队，该链退化为仅旋转(X5同款入队时序)
