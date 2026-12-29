@@ -1,5 +1,5 @@
 # Changelog for package mipi_cam
-tros_2.5.8 (2026-12-29)
+tros_2.5.9 (2026-12-29)
 ------------------
 1. X5增加板载icm42688 IMU数据发布（event后端，支持采样率与tf_static推送频率配置）。
 2. 增加I2C FIFO IMU后端与camera-IMU时间同步（imu_sync_mode=sdk，FSYNC握手启动，相机先于IMU初始化）。
