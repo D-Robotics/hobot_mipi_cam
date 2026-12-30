@@ -2595,13 +2595,20 @@ int HobotMipiCapIml::create_and_run_vflow(std::shared_ptr<pipe_contex_t> pipe_co
     if (pipe_contex->sensor_config.sensor_type == SENSOR_TYPE_NORMAL) {
 		//pipe_contex->sensor_config.isp_attr->input_mode = 2;
 		if (pipe_contex->cap_info_->lpwm_enable_) {
+			const uint32_t pulse_period_us = 1000000U / vin_fps;
+			const uint32_t high_us = 1000U;
+			const uint32_t remainder_us = 1000000U - pulse_period_us * vin_fps;
+			const uint32_t phase_us = remainder_us + (pulse_period_us - high_us) / 2U;
+			const uint32_t period_us = pulse_period_us - 1U;
+			const uint32_t offset_us = phase_us + 1U;
 			pipe_contex->sensor_config.camera_config->fps = vin_fps;
 			pipe_contex->sensor_config.camera_config->mipi_cfg->rx_attr.fps = vin_fps;
-			int fps_rate = (1000000 / vin_fps);
+			//int fps_rate = (1000000 / vin_fps);
 			pipe_contex->sensor_config.camera_config->sensor_mode = 6;
 			//pipe_contex->sensor_config.vin_attr->vin_node_attr.lpwm_attr.enable = 1;
 			for (auto& attr : pipe_contex->sensor_config.vin_attr->vin_node_attr.lpwm_attr.lpwm_chn_attr) {
-				attr.period = fps_rate;
+				attr.period = period_us;
+				attr.offset = offset_us;
 				attr.enable = 1;
 			}
 			pipe_contex->sensor_config.vin_attr->vin_node_attr.cim_attr.func.skip_frame = 0;
