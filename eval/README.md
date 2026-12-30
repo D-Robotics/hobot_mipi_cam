@@ -25,6 +25,7 @@ eval/
 ├── test/                        # C++ gtest（[EVAL] 契约 / recorder）
 ├── test/analyze/                # 分析链单测（host 直接跑，74 项）
 ├── tools/analyze/               # parsers/metrics/report/thresholds/suite_report + analyze.py
+│                                #   + 绘图：plot_frame_timing / plot_startup / plot_cam_imu_ts
 └── reports/                     # 逐轮报告 + 00-overall 总报告（交付物）
 ```
 
@@ -121,6 +122,25 @@ python3 -m unittest discover -s eval/test/analyze   # 74 项单测
 - 8h 数据 ~4min、内存 ~3GB——在**主机**跑（板端 3GB 内存不够）；
 - 报告章节自动按事件启用（startup/帧时序/丢帧/分辨率/曝光/配对/拼接/延迟分解/
   IMU 时序与有效性/Cam-IMU 配对与漂移/接收对账与延迟/带宽/资源稳态）。
+
+### Cam-IMU 时间戳绘图
+
+```bash
+# 模式 1（默认 diff）：每帧 t0 与最近 IMU 样本的带符号偏差 → cam_imu_ts_diff.png
+python3 eval/tools/analyze/plot_cam_imu_ts.py --run-dir <运行目录> \
+    [--source auto|exposure|stamp] [--topic /image_left_raw] [--bucket-s 60]
+#   上面板散点+分桶均值+线性拟合（漂移 µs/min）+ 跳变窗口 + ±T/2 相位包络；
+#   下面板偏差直方图。IMU 戳域按量级自适应（S100 event=mono / I2C 与 X5=realtime）。
+#   帧 t0：优先 exposure 埋点（13 轮口径），无埋点回退 CSV 帧戳（含读出延迟，
+#   看 trend/跳变）；最近邻 > 2×IMU 周期的帧视为覆盖缺口剔除并计数。
+
+# 模式 2（latency）：IMU 与 image 分面板 → cam_imu_recv_latency.png
+python3 eval/tools/analyze/plot_cam_imu_ts.py --mode latency --run-dir <运行目录> \
+    [--topic /image_left_raw]
+#   两流 stamp 判域归一到同一 mono 时间轴（对齐基准=全流最早戳），顶部覆盖 rug
+#   显示两流采样覆盖/缺口；下方每流一面板画「接收时刻 − 数据时间戳」延时
+#   （接收链路：驱动/序列化/DDS），标注 n/p50/p95/p99/max。图像按 topic 分流。
+```
 
 ## 构建与测试（嵌套包发现）
 

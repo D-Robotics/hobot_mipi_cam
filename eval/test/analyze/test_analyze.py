@@ -969,6 +969,172 @@ class TestCamImu(unittest.TestCase):
         self.assertIsNone(cam_imu_metrics(rows, parse_eval_log(""), 0))
 
 
+class TestPlotCamImuTs(unittest.TestCase):
+    def _data(self, n_frames=3, imu_per_frame=6, t0=MONO_BASE):
+        """同 TestCamImu._data：每帧 33.33ms、帧间 6 个 IMU 样本（200Hz 网格）。"""
+        lines = ["topic,seq,stamp_ns,recv_mono_ns,width,height,encoding"]
+        hw_off = 2_000_000_000
+        ev = []
+        for f in range(n_frames):
+            t = t0 + f * 33_333_333
+            for s in range(imu_per_frame):
+                lines.append(f"/imu_data,,{(t + s * 5_555_556) + CLOCK_OFFSET},{t},0,0,imu")
+            ev.append(f"[EVAL] ts_mono={t + 100} event=exposure pipe=0 stream=main "
+                      f"frame_id={f} stamp_src=sensor trig_valid=1 "
+                      f"ts_trig_ns={t + hw_off} ts_hw_ns={t + hw_off + 5000000} "
+                      f"exp_us=10000 ts_sys_raw_ns={RT_BASE} ts_frame={t}")
+        rows, _ = parse_recorder_csv("\n".join(lines))
+        return rows, parse_eval_log("\n".join(ev))
+
+    def test_exposure_source(self):
+        from plot_cam_imu_ts import collect_diff_points
+        rows, ev = self._data()
+        d = collect_diff_points(rows, ev, CLOCK_OFFSET)
+        self.assertEqual(d["source"], "exposure")
+        self.assertEqual(d["frames"], 3)
+        self.assertEqual(len(d["points"]), 3)
+        # t0=trig+exp/2−off ≈ t+100，IMU 网格对齐 → 偏差远小于半周期
+        self.assertLessEqual(max(abs(y) for _, y in d["points"]), 2800)
+        self.assertAlmostEqual(d["imu_period_us"], 5555.556, delta=1.0)
+        # x 轴自首帧起
+        self.assertAlmostEqual(d["points"][0][0], 0.0, places=6)
+
+    def test_stamp_fallback_and_dedupe(self):
+        from plot_cam_imu_ts import collect_diff_points
+        lines = ["topic,seq,stamp_ns,recv_mono_ns,width,height,encoding"]
+        for i in range(4):
+            s = MONO_BASE + i * 33 * MS
+            lines.append(f"/image_left_raw,,{s},{s + MS},10,10,nv12")
+            lines.append(f"/image_right_raw,,{s},{s + MS},10,10,nv12")   # 同 stamp 双 topic
+        for i in range(40):
+            lines.append(f"/imu_data,,{RT_BASE + i * 5 * MS},{MONO_BASE + i * 5 * MS},0,0,imu")
+        rows, _ = parse_recorder_csv("\n".join(lines))
+        d = collect_diff_points(rows, parse_eval_log(""), CLOCK_OFFSET)
+        self.assertEqual(d["source"], "stamp")
+        self.assertEqual(d["frames"], 4)   # 去重后 4 帧，非 8
+        # stamp 落在 33ms 网格、IMU 5ms 网格 → |diff| ≤ 半周期 2.5ms
+        self.assertLessEqual(max(abs(y) for _, y in d["points"]), 2500)
+
+    def test_realtime_image_domain(self):
+        from plot_cam_imu_ts import collect_diff_points
+        lines = ["topic,seq,stamp_ns,recv_mono_ns,width,height,encoding"]
+        for i in range(4):   # 图像 stamp 在 realtime 域
+            lines.append(f"/image_raw,,{RT_BASE + i * 33 * MS},{MONO_BASE + i * 33 * MS},10,10,nv12")
+        for i in range(40):
+            lines.append(f"/imu_data,,{RT_BASE + i * 5 * MS},{MONO_BASE + i * 5 * MS},0,0,imu")
+        rows, _ = parse_recorder_csv("\n".join(lines))
+        d = collect_diff_points(rows, parse_eval_log(""), CLOCK_OFFSET)
+        self.assertEqual(d["source"], "stamp")
+        self.assertLessEqual(max(abs(y) for _, y in d["points"]), 2500)
+
+    def test_unpaired_frames_excluded(self):
+        """IMU 覆盖外的帧（如启动段图像早于 IMU 首样）剔除并计数。"""
+        from plot_cam_imu_ts import collect_diff_points
+        lines = ["topic,seq,stamp_ns,recv_mono_ns,width,height,encoding"]
+        # 1 帧在 IMU 覆盖前 0.6s，3 帧在覆盖内
+        lines.append(f"/image_raw,,{MONO_BASE - 600 * MS},{MONO_BASE - 600 * MS},10,10,nv12")
+        for i in range(3):
+            lines.append(f"/image_raw,,{MONO_BASE + i * 33 * MS},{MONO_BASE + i * 33 * MS},10,10,nv12")
+        for i in range(40):
+            lines.append(f"/imu_data,,{RT_BASE + i * 5 * MS},{MONO_BASE + i * 5 * MS},0,0,imu")
+        rows, _ = parse_recorder_csv("\n".join(lines))
+        d = collect_diff_points(rows, parse_eval_log(""), CLOCK_OFFSET)
+        self.assertEqual(d["skipped_unpaired"], 1)
+        self.assertEqual(len(d["points"]), 3)
+        self.assertLessEqual(max(abs(y) for _, y in d["points"]), 2500)
+
+    def test_mono_domain_imu(self):
+        """S100 event 后端：IMU 戳本身在 mono 域，不应减 offset。"""
+        from plot_cam_imu_ts import collect_diff_points
+        lines = ["topic,seq,stamp_ns,recv_mono_ns,width,height,encoding"]
+        for i in range(4):
+            lines.append(f"/image_raw,,{MONO_BASE + i * 33 * MS},{MONO_BASE + i * 33 * MS},10,10,nv12")
+        for i in range(40):   # mono 域（未加 CLOCK_OFFSET）
+            lines.append(f"/imu_data,,{MONO_BASE + i * 5 * MS},{MONO_BASE + i * 5 * MS},0,0,imu")
+        rows, _ = parse_recorder_csv("\n".join(lines))
+        d = collect_diff_points(rows, parse_eval_log(""), CLOCK_OFFSET)
+        self.assertEqual(d["imu_domain"], "mono")
+        self.assertLessEqual(max(abs(y) for _, y in d["points"]), 2500)
+
+    def test_no_imu(self):
+        from plot_cam_imu_ts import collect_diff_points
+        csv = "topic,seq,stamp_ns,recv_mono_ns,width,height,encoding\n" \
+              f"/t/img,,{MONO_BASE},{MONO_BASE},1,1,nv12\n"
+        rows, _ = parse_recorder_csv(csv)
+        self.assertIsNone(collect_diff_points(rows, parse_eval_log(""), 0))
+
+    def test_latency_series_mono(self):
+        """S100 event 后端：两流 stamp 均 mono，延时=recv−stamp，t0 对齐。"""
+        from plot_cam_imu_ts import collect_latency_series
+        lines = ["topic,seq,stamp_ns,recv_mono_ns,width,height,encoding"]
+        for i in range(4):   # 图像恒定 3ms 接收延时
+            s = MONO_BASE + 100 * MS + i * 33 * MS
+            lines.append(f"/image_raw,,{s},{s + 3 * MS},10,10,nv12")
+        for i in range(20):  # IMU 恒定 1.5ms，比图像早 100ms 开始
+            s = MONO_BASE + i * 5 * MS
+            lines.append(f"/imu_data,,{s},{s + MS + MS // 2},0,0,imu")
+        rows, _ = parse_recorder_csv("\n".join(lines))
+        d = collect_latency_series(rows, 0)
+        self.assertEqual((d["image_domain"], d["imu_domain"]), ("mono", "mono"))
+        self.assertEqual(d["t0_ns"], MONO_BASE)   # 对齐基准=全流最早戳
+        by_name = {s["name"]: s for s in d["series"]}
+        self.assertAlmostEqual(by_name["/image_raw"]["stats"]["p50_ms"], 3.0, places=3)
+        self.assertAlmostEqual(by_name["/imu_data"]["stats"]["p50_ms"], 1.5, places=3)
+        # 图像首样本 x 轴 = 提前量 100ms
+        self.assertAlmostEqual(by_name["/image_raw"]["points"][0][0], 0.1, places=6)
+
+    def test_latency_series_realtime_norm(self):
+        """X5/I2C 后端：两流 stamp 均 realtime，减 offset 归一后延时正确。"""
+        from plot_cam_imu_ts import collect_latency_series
+        lines = ["topic,seq,stamp_ns,recv_mono_ns,width,height,encoding"]
+        for i in range(4):
+            s = RT_BASE + i * 33 * MS
+            lines.append(f"/image_raw,,{s},{MONO_BASE + i * 33 * MS + 2 * MS},10,10,nv12")
+        for i in range(20):
+            s = RT_BASE + i * 5 * MS
+            lines.append(f"/imu_data,,{s},{MONO_BASE + i * 5 * MS + MS},0,0,imu")
+        rows, _ = parse_recorder_csv("\n".join(lines))
+        d = collect_latency_series(rows, CLOCK_OFFSET)
+        by_name = {s["name"]: s for s in d["series"]}
+        self.assertAlmostEqual(by_name["/image_raw"]["stats"]["p50_ms"], 2.0, places=3)
+        self.assertAlmostEqual(by_name["/imu_data"]["stats"]["p50_ms"], 1.0, places=3)
+        self.assertEqual(d["t0_ns"], MONO_BASE)
+
+    def test_latency_series_topic_filter(self):
+        from plot_cam_imu_ts import collect_latency_series
+        lines = ["topic,seq,stamp_ns,recv_mono_ns,width,height,encoding"]
+        for i in range(3):
+            s = MONO_BASE + i * 33 * MS
+            lines.append(f"/image_left_raw,,{s},{s + MS},10,10,nv12")
+            lines.append(f"/image_right_raw,,{s},{s + 2 * MS},10,10,nv12")
+        for i in range(10):
+            lines.append(f"/imu_data,,{MONO_BASE + i * 5 * MS},{MONO_BASE + i * 5 * MS},0,0,imu")
+        rows, _ = parse_recorder_csv("\n".join(lines))
+        d = collect_latency_series(rows, 0, topic="/image_left_raw")
+        names = {s["name"] for s in d["series"]}
+        self.assertEqual(names, {"/image_left_raw", "/imu_data"})
+
+    def test_diff_stats_jump(self):
+        from plot_cam_imu_ts import diff_stats
+        # 电平 100µs → 15300µs（跳变 15200 > 2×周期 10000，判时钟跳变）
+        pts = [(float(t), 100.0) for t in range(0, 120)] + \
+              [(float(t), 15300.0) for t in range(120, 240)]
+        st = diff_stats(pts, bucket_s=60.0, period_us=5000.0)
+        self.assertEqual(len(st["jumps"]), 1)
+        self.assertEqual(st["jumps"][0]["after_s"], 120.0)
+        self.assertAlmostEqual(st["jumps"][0]["delta_us"], 15200.0, delta=50.0)
+
+    def test_diff_stats_slope(self):
+        from plot_cam_imu_ts import diff_stats
+        # 纯斜坡 +5µs/min，无跳变
+        pts = [(float(t), 100.0 + 5.0 * t / 60.0) for t in range(0, 240)]
+        st = diff_stats(pts, bucket_s=60.0, period_us=5000.0)
+        self.assertEqual(st["jumps"], [])
+        self.assertAlmostEqual(st["slope_us_per_min"], 5.0, delta=0.1)
+        self.assertAlmostEqual(st["slope_total_us"], 5.0 * 239 / 60.0, delta=1.0)
+        self.assertAlmostEqual(st["abs_p50_us"], 100.0 + 5.0 * 2.0, delta=1.0)
+
+
 class TestRecvMetrics(unittest.TestCase):
     def _rows(self, n_pub=10, n_recv=9, n_info=9):
         """n_pub 帧 pub，CSV 收到后 n_recv 帧（丢第 5 帧）；info 独立写 n_info 帧。"""
