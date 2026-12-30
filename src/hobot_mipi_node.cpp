@@ -709,7 +709,7 @@ void MipiCamNode::init() {
             imu_manager_->update_master_timestamp_ns(lock_ts, frame_ts);
           });
     }
-    pub_imu_ = this->create_publisher<sensor_msgs::msg::Imu>("/imu_data", 10);
+    pub_imu_ = this->create_publisher<sensor_msgs::msg::Imu>("/imu_data", 400);
 
     if (imu_manager_->loadCalibrationFromEeprom())
     {

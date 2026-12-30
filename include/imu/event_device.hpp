@@ -152,7 +152,7 @@ class event_device : public imu_base {
     std::deque<EventFrame> que_;
 
     // 队列上限：64 帧 ≈ 320ms @200Hz；溢出丢最旧并计数
-    static constexpr size_t kMaxQueueSize = 10;
+    static constexpr size_t kMaxQueueSize = 32;
     // read_data 有界阻塞上限：保证节点线程退出路径不死锁
     // （节点析构顺序是 join 在 release_sensor 之前）
     static constexpr int kReadTimeoutMs = 100;

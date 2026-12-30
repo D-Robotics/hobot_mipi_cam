@@ -176,7 +176,7 @@ class i2c_fifo_device : public imu_base {
   uint64_t i2c_error_logged_ = 0;      // 已打印的失败次数（节流）
   int64_t first_fail_steady_ns_ = 0;   // 连续失败起点（>2s 判设备丢失）
 
-  static constexpr std::size_t kMaxQueueSize = 10;      // ≈320ms@200Hz，同 event
+  static constexpr std::size_t kMaxQueueSize = 32;      // ≈320ms@200Hz，同 event
   static constexpr int kReadTimeoutMs = 100;            // read_data 有界等待
   static constexpr int kPollIdleUs = 1000;              // 1ms 轮询节拍（usleep 参数）
   static constexpr std::size_t kFifoReadCap = 128;      // 硬件 FIFO 深度（同 SDK）
