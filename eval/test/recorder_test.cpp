@@ -13,11 +13,12 @@
 // limitations under the License.
 
 // 缝2：recorder（ROS2 topic 边界）测试。
-// 合成发布者灌可控 stamp 的消息，断言 CSV 行为（stamp 保真、recv 单调、
-// 时钟旁车文件 offset ≈ realtime − monotonic）。
+// 合成发布者灌可控 stamp 的消息，断言按 topic 分文件 CSV 行为（构造期建文件、
+// 每 topic 一个文件、stamp 保真、recv 单调、时钟旁车 offset ≈ realtime − monotonic）。
 
 #include <gtest/gtest.h>
 
+#include <cctype>
 #include <chrono>
 #include <ctime>
 #include <fstream>
@@ -74,6 +75,30 @@ std::vector<CsvRow> read_csv(const std::string &path) {
   return rows;
 }
 
+bool file_exists(const std::string &path) {
+  std::ifstream f(path);
+  return f.is_open();
+}
+
+// csv_path（/tmp/x.csv）+ topic（/a/b）-> 每 topic 文件名（/tmp/x_a_b.csv）
+std::string topic_csv_path(const std::string &csv_path, const std::string &topic) {
+  std::string stem = csv_path;
+  const std::string ext = ".csv";
+  if (stem.size() > ext.size() &&
+      stem.compare(stem.size() - ext.size(), ext.size(), ext) == 0) {
+    stem.erase(stem.size() - ext.size());
+  }
+  std::string sanitized;
+  bool leading = true;
+  for (char c : topic) {
+    if (leading && c == '/') continue;
+    leading = false;
+    sanitized.push_back((std::isalnum(static_cast<unsigned char>(c)) ||
+                         c == '.' || c == '-' || c == '_') ? c : '_');
+  }
+  return stem + "_" + sanitized + ".csv";
+}
+
 int64_t mono_now_ns() {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -123,6 +148,15 @@ TEST_F(RecorderTest, ImageAndImuToCsv) {
       "info_topics", std::vector<std::string>{"/eval_test/image_raw/camera_info"});
 
   auto rec = std::make_shared<mipi_cam_eval::RecorderNode>(opts);
+  // 构造期即按 topic 建文件（run_case.sh 依赖文件出现判就绪）
+  const std::string img_csv = topic_csv_path(csv_path_, "/eval_test/image_raw");
+  const std::string imu_csv = topic_csv_path(csv_path_, "/eval_test/imu");
+  const std::string info_csv =
+      topic_csv_path(csv_path_, "/eval_test/image_raw/camera_info");
+  EXPECT_TRUE(file_exists(img_csv)) << img_csv;
+  EXPECT_TRUE(file_exists(imu_csv)) << imu_csv;
+  EXPECT_TRUE(file_exists(info_csv)) << info_csv;
+
   rclcpp::executors::SingleThreadedExecutor ex;
   ex.add_node(rec);
 
@@ -176,8 +210,8 @@ TEST_F(RecorderTest, ImageAndImuToCsv) {
     ex.spin_some();
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
-  // 排空回调：轮询 CSV 直到行数齐（慢环境/DDS 首包延迟容忍至 10s）
-  std::vector<CsvRow> rows;
+  // 排空回调：轮询各 topic 文件直到行数齐（慢环境/DDS 首包延迟容忍至 10s）
+  std::vector<CsvRow> img_rows, imu_rows, info_rows;
   const auto row_deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(10);
   while (std::chrono::steady_clock::now() < row_deadline) {
@@ -185,37 +219,48 @@ TEST_F(RecorderTest, ImageAndImuToCsv) {
       ex.spin_some();
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    rows = read_csv(csv_path_);
-    if (rows.size() >= 13) break;
-  }
-  ASSERT_EQ(rows.size(), 13u);  // 5 image + 5 info + 3 imu
-
-  int n_img = 0, n_imu = 0, n_info = 0;
-  long long prev_recv = -1;
-  std::vector<long long> img_stamps;
-  for (const auto &r : rows) {
-    EXPECT_GE(r.recv_mono_ns, prev_recv);  // 全局接收时刻不回退
-    prev_recv = r.recv_mono_ns;
-    if (r.topic == "/eval_test/image_raw") {
-      ++n_img;
-      EXPECT_EQ(1920, r.width);
-      EXPECT_EQ(1080, r.height);
-      EXPECT_EQ("nv12", r.encoding);
-      EXPECT_TRUE(r.seq.empty());
-      img_stamps.push_back(r.stamp_ns);
-    } else if (r.topic == "/eval_test/imu") {
-      ++n_imu;
-      EXPECT_EQ("imu", r.encoding);
-    } else if (r.topic == "/eval_test/image_raw/camera_info") {
-      ++n_info;
-      EXPECT_EQ("camera_info", r.encoding);
-    } else {
-      FAIL() << "unexpected topic: " << r.topic;
+    img_rows = read_csv(img_csv);
+    imu_rows = read_csv(imu_csv);
+    info_rows = read_csv(info_csv);
+    if (img_rows.size() >= 5 && imu_rows.size() >= 3 && info_rows.size() >= 5) {
+      break;
     }
   }
-  EXPECT_EQ(5, n_img);
-  EXPECT_EQ(3, n_imu);
-  EXPECT_EQ(5, n_info);
+  ASSERT_EQ(img_rows.size(), 5u);
+  ASSERT_EQ(imu_rows.size(), 3u);
+  ASSERT_EQ(info_rows.size(), 5u);
+
+  // 每 topic 文件：列值正确 + 本文件内接收时刻不回退
+  long long prev_recv = -1;
+  std::vector<long long> img_stamps;
+  for (const auto &r : img_rows) {
+    EXPECT_EQ("/eval_test/image_raw", r.topic);
+    EXPECT_EQ(1920, r.width);
+    EXPECT_EQ(1080, r.height);
+    EXPECT_EQ("nv12", r.encoding);
+    EXPECT_TRUE(r.seq.empty());
+    EXPECT_GE(r.recv_mono_ns, prev_recv);
+    prev_recv = r.recv_mono_ns;
+    img_stamps.push_back(r.stamp_ns);
+  }
+  prev_recv = -1;
+  for (const auto &r : imu_rows) {
+    EXPECT_EQ("/eval_test/imu", r.topic);
+    EXPECT_EQ("imu", r.encoding);
+    EXPECT_EQ(0, r.width);
+    EXPECT_EQ(0, r.height);
+    EXPECT_GE(r.recv_mono_ns, prev_recv);
+    prev_recv = r.recv_mono_ns;
+  }
+  prev_recv = -1;
+  for (const auto &r : info_rows) {
+    EXPECT_EQ("/eval_test/image_raw/camera_info", r.topic);
+    EXPECT_EQ("camera_info", r.encoding);
+    EXPECT_EQ(1920, r.width);
+    EXPECT_EQ(1080, r.height);
+    EXPECT_GE(r.recv_mono_ns, prev_recv);
+    prev_recv = r.recv_mono_ns;
+  }
 
   // image stamp 保真且递增
   for (size_t i = 1; i < img_stamps.size(); ++i) {
@@ -223,7 +268,8 @@ TEST_F(RecorderTest, ImageAndImuToCsv) {
   }
   EXPECT_EQ(img_base_ns, img_stamps.front());
 
-  // 时钟旁车：offset ≈ realtime − monotonic（容差 50ms）
+  // 时钟旁车（全 topic 共享一份）：<csv_path>.clock，
+  // offset ≈ realtime − monotonic（容差 50ms）
   std::ifstream cf(csv_path_ + ".clock");
   ASSERT_TRUE(cf.is_open());
   std::string header_line;

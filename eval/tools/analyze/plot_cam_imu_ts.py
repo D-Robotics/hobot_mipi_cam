@@ -32,7 +32,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from parsers import parse_clock_sidecar, parse_eval_log, parse_recorder_csv  # noqa: E402
+from parsers import (clock_sidecar_path, collect_recorder_csvs,  # noqa: E402
+                     load_recorder_csvs, parse_clock_sidecar, parse_eval_log)
 from metrics import (_domain_of, _exposure_gate, _i2, detect_image_domain,  # noqa: E402
                      percentile)
 
@@ -331,8 +332,10 @@ def main():
                     help="diff=帧 t0 与最近 IMU 样本时间戳差（漂移/相位）；"
                          "latency=IMU 与 image 分面板，接收时刻−数据时间戳延时")
     ap.add_argument("--run-dir", default=None,
-                    help="运行目录（含 recorder.csv / .clock / mipi_cam.eval.log）")
-    ap.add_argument("--csv", default=None, help="recorder CSV 路径（无 --run-dir 时必填）")
+                    help="运行目录（自动发现按 topic 分文件 recorder_*.csv / 共享 .clock / "
+                         "mipi_cam.eval.log；旧版 recorder.csv 回退兼容）")
+    ap.add_argument("--csv", default=None,
+                    help="单个 recorder CSV 路径（与 --run-dir 二选一；无 --run-dir 时必填）")
     ap.add_argument("--log", default=None,
                     help="驱动日志路径；默认 <run-dir>/mipi_cam.eval.log")
     ap.add_argument("--out", default=None,
@@ -352,32 +355,40 @@ def main():
     out_name = ("cam_imu_ts_diff.png" if args.mode == "diff"
                 else "cam_imu_recv_latency.png")
     if args.run_dir:
-        csv_path = args.csv or os.path.join(args.run_dir, "recorder.csv")
-        log_path = args.log or os.path.join(args.run_dir, "mipi_cam.eval.log")
-        out_path = args.out or os.path.join(args.run_dir, out_name)
+        run_dir = os.path.abspath(args.run_dir)
+        csv_paths = collect_recorder_csvs(run_dir)
+        if not csv_paths:
+            raise SystemExit(f"目录内无 recorder_*.csv / recorder.csv：{run_dir}")
+        log_path = args.log or os.path.join(run_dir, "mipi_cam.eval.log")
+        out_path = args.out or os.path.join(run_dir, out_name)
+        clock_candidates = [clock_sidecar_path(run_dir)]
     else:
         if not args.csv:
             ap.error("需要 --run-dir 或 --csv")
-        csv_path = args.csv
+        if not os.path.exists(args.csv):
+            raise SystemExit(f"CSV 不存在：{args.csv}")
+        csv_paths = [args.csv]
+        csv_dir = os.path.dirname(os.path.abspath(args.csv))
         log_path = args.log
-        out_path = args.out or os.path.join(
-            os.path.dirname(os.path.abspath(csv_path)), out_name)
-    if not os.path.exists(csv_path):
-        raise SystemExit(f"CSV 不存在：{csv_path}")
+        out_path = args.out or os.path.join(csv_dir, out_name)
+        # 单文件：<csv>.clock，找不到回退同目录共享旁车（传入单个 topic 文件时）
+        clock_candidates = [args.csv + ".clock", clock_sidecar_path(csv_dir)]
 
-    with open(csv_path, "r", encoding="utf-8") as f:
-        rows, _ = parse_recorder_csv(f.read())
+    rows, _, csv_files = load_recorder_csvs(csv_paths)
+    if not rows:
+        raise SystemExit(f"CSV 无数据行：{', '.join(os.path.basename(p) for p in csv_paths)}")
     eval_text = ""
     if log_path and os.path.exists(log_path):
         with open(log_path, "r", encoding="utf-8", errors="replace") as f:
             eval_text = f.read()
     events = parse_eval_log(eval_text)
     offset = 0
-    clock_path = csv_path + ".clock"
-    if os.path.exists(clock_path):
-        with open(clock_path, "r", encoding="utf-8") as f:
-            off = parse_clock_sidecar(f.read())
-            offset = off if off is not None else 0
+    for clock_path in clock_candidates:
+        if os.path.exists(clock_path):
+            with open(clock_path, "r", encoding="utf-8") as f:
+                off = parse_clock_sidecar(f.read())
+                offset = off if off is not None else 0
+            break
 
     if args.mode == "latency":
         _run_latency_mode(rows, offset, args, out_path)

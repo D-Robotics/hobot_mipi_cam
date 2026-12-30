@@ -14,7 +14,8 @@
 # 产出（OUTDIR 下）：
 #   mipi_cam.log       被测节点原始 stdout/stderr
 #   mipi_cam.eval.log  剥掉 launch 前缀后的纯 [EVAL] 行（分析链用）
-#   recorder.log / recorder.csv / recorder.csv.clock / meta.txt / result.txt
+#   recorder.log / recorder_<topic>.csv（每 topic 一文件）/ recorder.csv.clock
+#   / meta.txt / result.txt
 
 set -o pipefail
 
@@ -212,6 +213,8 @@ trap cleanup EXIT
 trap 'cleanup; exit 130' INT TERM
 
 # ---- 1) recorder：先起，等就绪后再起被测节点 ----
+# csv_path 为文件名模板：每 topic 落 recorder_<topic>.csv，
+# 时钟旁车固定写 <csv_path>.clock（就绪判据，保持不变）
 export REC_CSV="$OUTDIR/recorder.csv"
 export REC_PIDFILE="$OUTDIR/recorder.pgid"
 export REC_DUR=$((DURATION + 20))
@@ -311,26 +314,36 @@ if [ -n "$REC_PID" ]; then
 fi
 
 # ---- 4) 统计与判据 ----
+# recorder CSV 按 topic 分文件（recorder_*.csv）；旧版混写 recorder.csv 回退。
+# awk 过滤 $1=="topic" 的表头行（多文件拼接时 NR>1 只能跳过第一个表头）
+rec_csv_cat() {
+  local f found=0
+  for f in "$OUTDIR"/recorder_*.csv; do
+    if [ -f "$f" ]; then found=1; cat "$f"; fi
+  done
+  if [ "$found" -eq 0 ] && [ -f "$OUTDIR/recorder.csv" ]; then
+    cat "$OUTDIR/recorder.csv"
+  fi
+}
+
 CSV_ROWS=0
 CSV_MIN=0
 CSV_MAX=0
 TOPIC_COUNTS=""
-if [ -f "$OUTDIR/recorder.csv" ]; then
-  read -r CSV_MIN CSV_MAX CSV_ROWS < <(awk -F, '
-    NR > 1 {
-      v = $4 + 0
-      if (min == "" || v < min) min = v
-      if (max == "" || v > max) max = v
-      c[$1]++
-      n++
-    }
-    END {
-      if (n > 0) printf "%.0f %.0f %d\n", min, max, n
-      else printf "0 0 0\n"
-    }' "$OUTDIR/recorder.csv" 2>/dev/null || echo "0 0 0")
-  TOPIC_COUNTS=$(awk -F, 'NR > 1 { c[$1]++ } END { for (k in c) printf "%s=%d ", k, c[k] }' \
-    "$OUTDIR/recorder.csv" 2>/dev/null || true)
-fi
+read -r CSV_MIN CSV_MAX CSV_ROWS < <(rec_csv_cat | awk -F, '
+  $1 != "topic" {
+    v = $4 + 0
+    if (min == "" || v < min) min = v
+    if (max == "" || v > max) max = v
+    c[$1]++
+    n++
+  }
+  END {
+    if (n > 0) printf "%.0f %.0f %d\n", min, max, n
+    else printf "0 0 0\n"
+  }' 2>/dev/null || echo "0 0 0")
+TOPIC_COUNTS=$(rec_csv_cat | awk -F, '$1 != "topic" { c[$1]++ } END { for (k in c) printf "%s=%d ", k, c[k] }' \
+  2>/dev/null || true)
 COVER_NS=$((CSV_MAX - CSV_MIN))
 [ "$COVER_NS" -lt 0 ] && COVER_NS=0
 MIN_COVER_NS=$((DURATION * 1000000000 / 2))
@@ -350,8 +363,8 @@ MISSING=""
 if [ "$IMG_TOPICS" != "[]" ]; then
   while IFS= read -r t; do
     [ -n "$t" ] || continue
-    cnt=$(awk -F, -v t="$t" 'NR > 1 && $1 == t { c++ } END { print c + 0 }' \
-      "$OUTDIR/recorder.csv" 2>/dev/null || echo 0)
+    cnt=$(rec_csv_cat | awk -F, -v t="$t" '$1 == t { c++ } END { print c + 0 }' \
+      2>/dev/null || echo 0)
     [ "$cnt" -gt 0 ] || MISSING="$MISSING $t"
   done < <(python3 -c 'import json,sys; [print(x) for x in json.loads(sys.argv[1])]' "$IMG_TOPICS")
 fi
@@ -363,8 +376,8 @@ for pair in "imu:$IMU_TOPICS" "info:$INFO_TOPICS"; do
   [ "$topics" = "[]" ] && continue
   while IFS= read -r t; do
     [ -n "$t" ] || continue
-    cnt=$(awk -F, -v t="$t" 'NR > 1 && $1 == t { c++ } END { print c + 0 }' \
-      "$OUTDIR/recorder.csv" 2>/dev/null || echo 0)
+    cnt=$(rec_csv_cat | awk -F, -v t="$t" '$1 == t { c++ } END { print c + 0 }' \
+      2>/dev/null || echo 0)
     [ "$cnt" -gt 0 ] || WARNINGS="$WARNINGS ${label}_topic_empty:$t"
   done < <(python3 -c 'import json,sys; [print(x) for x in json.loads(sys.argv[1])]' "$topics")
 done

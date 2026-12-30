@@ -11,7 +11,8 @@ X5/S100/S600（`exposure` 等事件目前仅 X5 实现埋点）。
 
 ```
 eval/
-├── src/recorder_node.cpp        # C++ recorder（CSV + 时钟旁车 .clock；支持 hbmem 订阅）
+├── src/recorder_node.cpp        # C++ recorder（按 topic 分 CSV recorder_<topic>.csv
+│                                #   + 共享时钟旁车 recorder.csv.clock；支持 hbmem 订阅）
 ├── cases/                       # 用例 YAML（params/thresholds/recorder 订阅/load 负载）
 ├── launch/                      # 评测专用 launch（single/dual，参数全量声明）
 ├── run/
@@ -23,7 +24,7 @@ eval/
 │   ├── run_startstop.sh         # 启停 N 次稳定性（进程/设备残留检查）
 │   └── run_stab8h.sh            # 8h 长稳（数据落 /tmp，心跳+资源采样）
 ├── test/                        # C++ gtest（[EVAL] 契约 / recorder）
-├── test/analyze/                # 分析链单测（host 直接跑，74 项）
+├── test/analyze/                # 分析链单测（host 直接跑，97 项）
 ├── tools/analyze/               # parsers/metrics/report/thresholds/suite_report + analyze.py
 │                                #   + 绘图：plot_frame_timing / plot_startup / plot_cam_imu_ts
 └── reports/                     # 逐轮报告 + 00-overall 总报告（交付物）
@@ -62,7 +63,10 @@ t0 域偏移逐 boot 变化）。阈值默认值在 `tools/analyze/thresholds.py
 - `load.cpu_affinity`/`load.cmd` 正向负载（如 `taskset -c 0 yes`）；
 - 判绿写 `result.txt`：launch 退出码 ∈ {0,124,130,137,143}、CSV 覆盖 ≥ 半程、
   `.clock` 存在、`[EVAL]` 非空、必需 topic 有数据；
-- 运行目录 `eval/logs/<CASE>_<run_label>_<时间戳>/`（gitignored，不复用）。
+- 运行目录 `eval/logs/<CASE>_<run_label>_<时间戳>/`（gitignored，不复用），
+  内含每 topic 一个 `recorder_<topic>.csv`（topic 名 `/`→`_`，如
+  `recorder_imu_data.csv`）+ 共享 `recorder.csv.clock`；旧轮次的混写单文件
+  `recorder.csv` 分析链自动回退兼容。
 
 ## 用例矩阵
 
@@ -111,11 +115,13 @@ python3 eval/tools/analyze/latency_csv.py --run-dir <运行目录>   # 分段统
 ## 分析链
 
 ```bash
-# 单运行（自动读同目录 meta.txt 的期望值/阈值、bw_*.txt、res_samples.csv）
-python3 eval/tools/analyze/analyze.py --csv <运行目录>/recorder.csv \
-  --log <运行目录>/mipi_cam.eval.log --out-md r.md --out-json r.json
+# 单运行（--run-dir 自动发现按 topic 分文件的 recorder_*.csv、recorder.csv.clock、
+# meta.txt 的期望值/阈值、bw_*.txt、res_samples.csv、mipi_cam.eval.log）
+python3 eval/tools/analyze/analyze.py --run-dir <运行目录> \
+  --out-md r.md --out-json r.json
+# 旧轮次混写单文件仍可直读：--csv <运行目录>/recorder.csv [--log ...]
 
-python3 -m unittest discover -s eval/test/analyze   # 74 项单测
+python3 -m unittest discover -s eval/test/analyze   # 97 项单测
 ```
 
 - 30min 数据 ~13s（大日志性能已修：避免热路径重建列表/线性扫描）；
@@ -124,6 +130,9 @@ python3 -m unittest discover -s eval/test/analyze   # 74 项单测
   IMU 时序与有效性/Cam-IMU 配对与漂移/接收对账与延迟/带宽/资源稳态）。
 
 ### Cam-IMU 时间戳绘图
+
+数据源同分析链：`--run-dir` 自动发现按 topic 分文件的 recorder CSV 与共享
+`.clock`（旧轮次混写单文件回退）；`--csv` 可直读单文件。
 
 ```bash
 # 模式 1（默认 diff）：每帧 t0 与最近 IMU 样本的带符号偏差 → cam_imu_ts_diff.png

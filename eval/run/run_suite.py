@@ -24,6 +24,7 @@ ANALYZE = os.path.join(PROJ, "eval", "tools", "analyze", "analyze.py")
 RUN_CASE = os.path.join(PROJ, "eval", "run", "run_case.sh")
 
 sys.path.insert(0, os.path.join(PROJ, "eval", "tools", "analyze"))
+from parsers import collect_recorder_csvs  # noqa: E402
 from suite_report import render_suite_report, summarize_run  # noqa: E402
 
 try:
@@ -95,13 +96,15 @@ def analyze_outdir(outdir, stage=None, out_dir=None):
         with open(js, encoding="utf-8") as f:
             return json.load(f)
 
-    csv = os.path.join(outdir, "recorder.csv")
+    # recorder CSV 按 topic 分文件（recorder_*.csv；旧版 recorder.csv 回退），
+    # 分析入口统一走 --run-dir（自动发现 CSV / .clock / meta / 附加文件）
+    if not collect_recorder_csvs(outdir):
+        return {}
     log = os.path.join(outdir, "mipi_cam.eval.log")
     js = os.path.join(dest, "metrics.json")
     md = os.path.join(dest, "report.md")
-    if not os.path.exists(csv):
-        return {}
-    cmd = [sys.executable, ANALYZE, "--csv", csv, "--out-json", js, "--out-md", md]
+    cmd = [sys.executable, ANALYZE, "--run-dir", outdir,
+           "--out-json", js, "--out-md", md]
     if os.path.exists(log):
         cmd += ["--log", log]
     r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

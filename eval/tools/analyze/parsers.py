@@ -1,17 +1,28 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""评测数据解析：[EVAL] 埋点行 / recorder CSV / 时钟旁车文件。
+"""评测数据解析：[EVAL] 埋点行 / recorder CSV（按 topic 分文件）/ 时钟旁车文件。
 
-只认统一契约格式（见 docs/评测架构定稿.md 与 hobot_mipi_eval_log.hpp）：
+只认统一契约格式（见 docs/评测架构定稿.md 与 recorder_node.hpp）：
   [EVAL] ts_mono=<ns> event=<name> <key=value ...>
   topic,seq,stamp_ns,recv_mono_ns,width,height,encoding
   realtime_ns,mono_ns,offset_ns
+
+recorder CSV 布局（v2）：每 topic 一个 recorder_<topic>.csv（topic 名 sanitize：
+去前导 '/'、'/'→'_'，如 /imu_data -> recorder_imu_data.csv）；旧版所有 topic
+混写单个 recorder.csv，collect_recorder_csvs 自动回退兼容（历史目录可复分析）。
+时钟旁车 recorder.csv.clock 全 topic 共享一份。
 解析鲁棒：坏行跳过并计数，不抛异常。
 """
 import csv
+import glob
 import io
+import os
 from collections import deque
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
+
+RECORDER_LEGACY_CSV = "recorder.csv"       # 旧版混写单文件（兼容读）
+RECORDER_TOPIC_GLOB = "recorder_*.csv"     # v2：每 topic 一个文件
+CLOCK_SIDECAR = RECORDER_LEGACY_CSV + ".clock"
 
 
 def _to_int(v: str) -> Optional[int]:
@@ -104,6 +115,67 @@ def parse_recorder_csv(text: str):
             continue
         rows.append(RecRow(fields[0], fields[1], stamp, recv, w, h, fields[6]))
     return rows, skipped
+
+
+def topic_filename(topic: str) -> str:
+    """topic -> recorder 文件名片段（与 C++ sanitize_topic 一致）：
+    去前导 '/'，其余非 [A-Za-z0-9._-] 字符（含 '/'）→ '_'。"""
+    out = []
+    leading = True
+    for c in topic:
+        if leading and c == "/":
+            continue
+        leading = False
+        ok = (c.isascii() and c.isalnum()) or c in "._-"
+        out.append(c if ok else "_")
+    return "".join(out)
+
+
+def topic_csv_name(topic: str) -> str:
+    """topic -> per-topic CSV 文件名（recorder_<sanitized>.csv）。"""
+    return "recorder_" + topic_filename(topic) + ".csv"
+
+
+def collect_recorder_csvs(run_dir: str) -> List[str]:
+    """运行目录 -> 有序 CSV 路径列表。
+
+    优先 v2 按 topic 分文件（recorder_*.csv，按文件名排序保证确定性）；
+    无 per-topic 文件时回退旧版混写 recorder.csv（历史目录复分析）；
+    两者皆无返回 []。
+    """
+    per_topic = sorted(glob.glob(os.path.join(run_dir, RECORDER_TOPIC_GLOB)))
+    if per_topic:
+        return per_topic
+    legacy = os.path.join(run_dir, RECORDER_LEGACY_CSV)
+    return [legacy] if os.path.exists(legacy) else []
+
+
+def load_recorder_csvs(paths: List[str]) -> Tuple[List, int, List[Dict]]:
+    """逐文件解析并合并（跨 topic 指标如配对/Cam-IMU 需要合并行）。
+
+    -> (rows, skipped_total, [{'path','rows','skipped'}, ...])
+    """
+    rows = []
+    skipped = 0
+    files = []
+    for path in paths:
+        try:
+            with open(path, "r", encoding="utf-8",
+                      errors="replace") as f:
+                text = f.read()
+        except OSError:
+            files.append({"path": path, "rows": 0, "skipped": 0, "error": "read_failed"})
+            continue
+        frows, fskip = parse_recorder_csv(text)
+        rows.extend(frows)
+        skipped += fskip
+        files.append({"path": path, "rows": len(frows), "skipped": fskip})
+    return rows, skipped, files
+
+
+def clock_sidecar_path(run_dir: str) -> str:
+    """运行目录 -> 共享时钟旁车路径（recorder.csv.clock）。"""
+    return os.path.join(run_dir, CLOCK_SIDECAR)
 
 
 def parse_clock_sidecar(text: str) -> Optional[int]:

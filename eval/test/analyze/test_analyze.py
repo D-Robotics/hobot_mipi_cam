@@ -6,13 +6,17 @@
 """
 import json
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 
 TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools", "analyze")
 sys.path.insert(0, TOOLS)
 
-from parsers import parse_clock_sidecar, parse_eval_log, parse_recorder_csv  # noqa: E402
+from parsers import (collect_recorder_csvs, load_recorder_csvs,  # noqa: E402
+                     parse_clock_sidecar, parse_eval_log, parse_recorder_csv,
+                     topic_csv_name, topic_filename)
 from metrics import (analyze, drop_metrics, expected_from_launch_args,  # noqa: E402
                      frame_in_metrics, frame_timing_metrics, imu_sync_metrics,
                      latency_metrics, pairing_metrics, percentile, resolution_metrics,
@@ -80,6 +84,81 @@ class TestParsers(unittest.TestCase):
         self.assertEqual(parse_clock_sidecar(
             "realtime_ns,mono_ns,offset_ns\n123,100,23\n"), 23)
         self.assertIsNone(parse_clock_sidecar("nothing valid"))
+
+
+class TestPerTopicCsv(unittest.TestCase):
+    """v2 recorder 按 topic 分文件：文件名 sanitize、目录发现（per-topic 优先 /
+    旧版混写回退）、分文件加载合并与混写单文件口径等价。"""
+
+    @staticmethod
+    def _split_by_topic():
+        """_csv_text()（混写口径）按 topic 拆成 {topic: csv_text}，各带表头。"""
+        header = "topic,seq,stamp_ns,recv_mono_ns,width,height,encoding"
+        by_topic = {}
+        for line in _csv_text().splitlines():
+            if line.startswith("topic,"):
+                continue
+            topic = line.split(",", 1)[0]
+            by_topic.setdefault(topic, [header]).append(line)
+        return {t: "\n".join(lines) for t, lines in by_topic.items()}
+
+    def test_topic_filename(self):
+        self.assertEqual(topic_filename("/imu_data"), "imu_data")
+        self.assertEqual(topic_filename("/image_left_raw"), "image_left_raw")
+        self.assertEqual(topic_filename("/image_left_raw/camera_info"),
+                         "image_left_raw_camera_info")
+        self.assertEqual(topic_csv_name("/imu_data"), "recorder_imu_data.csv")
+
+    def test_collect_prefers_per_topic_then_legacy_fallback(self):
+        with tempfile.TemporaryDirectory() as d:
+            # 空目录 / 仅 legacy / per-topic 优先（不重复读 legacy）/ 多文件有序
+            self.assertEqual(collect_recorder_csvs(d), [])
+            legacy = os.path.join(d, "recorder.csv")
+            with open(legacy, "w", encoding="utf-8") as f:
+                f.write("topic,seq,stamp_ns,recv_mono_ns,width,height,encoding\n")
+            self.assertEqual(collect_recorder_csvs(d), [legacy])
+            per_topic = os.path.join(d, "recorder_imu_data.csv")
+            with open(per_topic, "w", encoding="utf-8") as f:
+                f.write("topic,seq,stamp_ns,recv_mono_ns,width,height,encoding\n")
+            self.assertEqual(collect_recorder_csvs(d), [per_topic])
+            img = os.path.join(d, "recorder_image_raw.csv")
+            with open(img, "w", encoding="utf-8") as f:
+                f.write("topic,seq,stamp_ns,recv_mono_ns,width,height,encoding\n")
+            self.assertEqual(collect_recorder_csvs(d), [img, per_topic])
+            os.remove(per_topic)
+            os.remove(img)
+            self.assertEqual(collect_recorder_csvs(d), [legacy])
+
+    def test_load_merged_equals_single_file(self):
+        single_rows, _ = parse_recorder_csv(_csv_text())
+        split = self._split_by_topic()
+        self.assertEqual(len(split), 3)  # image_raw / sub_image_raw / imu
+        tmp = tempfile.mkdtemp()
+        try:
+            paths = []
+            for topic, text in split.items():
+                p = os.path.join(tmp, topic_csv_name(topic))
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(text)
+                paths.append(p)
+            rows, skipped, files = load_recorder_csvs(sorted(paths))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.assertEqual(skipped, 0)
+        self.assertEqual(sorted(map(repr, rows)), sorted(map(repr, single_rows)))
+        self.assertEqual(sum(f["rows"] for f in files), len(single_rows))
+
+    def test_analyze_split_equals_merged(self):
+        # 分文件加载合并后的指标 == 混写单文件口径（分析不因布局改变）
+        single_rows, _ = parse_recorder_csv(_csv_text())
+        merged = []
+        for topic in sorted(self._split_by_topic()):
+            r, _ = parse_recorder_csv(self._split_by_topic()[topic])
+            merged.extend(r)
+        a1 = analyze(single_rows, "")
+        a2 = analyze(merged, "")
+        self.assertEqual(json.dumps(a1, sort_keys=True, default=str),
+                         json.dumps(a2, sort_keys=True, default=str))
 
 
 class TestMetrics(unittest.TestCase):

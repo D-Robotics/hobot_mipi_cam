@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 8h 长稳：跑 C19（满配 28800s），OUTDIR 固定 /tmp（数据仅分析用，不入仓库）。
 # 产出（均在 /tmp/stab8h_<ts>/）：
-#   run_case 全套（recorder.csv / mipi_cam.eval.log / result.txt ...）
+#   run_case 全套（recorder_<topic>.csv / mipi_cam.eval.log / result.txt ...）
 #   res_samples.csv   资源采样（15s 周期）
 #   heartbeat.txt     每 10min 健康快照（近似 fps / RSS / fd / 温度）
 # 用法：nohup ./run_stab8h.sh [DURATION_S] &   （默认 28800）

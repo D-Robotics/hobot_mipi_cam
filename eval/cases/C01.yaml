@@ -25,7 +25,6 @@ params:
   cal_rotation: 0.0
   channel: 0
   channel2: 2
-  imu_type: ""
 
 eval:
   log_enable: true
