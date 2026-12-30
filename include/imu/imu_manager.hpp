@@ -48,6 +48,12 @@ class ImuManager {
   /// event 通路转给 event_device；I2C 兜底通路作为 ODR（模型不支持时降 200）。
   void set_sample_rate(int hz) { sample_rate_hz_ = hz; }
 
+  /// 配置 IMU 读取线程实时优先级（SCHED_FIFO 1-99；0 = 保持普通调度），
+  /// 须在 init_sensor() 前调用。统一转给两个后端的读取线程
+  /// （event_device::pollThread / i2c_fifo_device::pollThread，见
+  /// thread_priority.hpp）；发布线程由节点侧自行设置，不经本类
+  void set_thread_priority(int prio) { thread_prio_ = prio; }
+
   /// 配置 I2C 兜底后端（bus/addr/odr/主码流帧周期/FSYNC 握手），须在
   /// init_sensor() 前调用
   void set_i2c_config(const I2cImuConfig &cfg) { i2c_cfg_ = cfg; }
@@ -108,6 +114,9 @@ private:
 
   // event 通路的目标采样率（Hz），init_sensor 时转给 event_device
   int sample_rate_hz_ = event_device::kDefaultSampleRateHz;
+
+  // 读取线程 SCHED_FIFO 优先级（set_thread_priority / init_sensor 前生效）
+  int thread_prio_ = 0;
 
   // I2C 兜底后端配置（set_i2c_config / init_sensor 前生效）
   I2cImuConfig i2c_cfg_;

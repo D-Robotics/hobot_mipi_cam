@@ -97,7 +97,7 @@ uint64_t TimestampTracker::get_slave_timestamp(bool is_fsync, uint64_t *trig_fsy
 
             // Period error = measured period - current period
             // 周期误差 = 实测周期 - 当前周期。
-            if(slave_.sample_count > 0){
+            if(slave_.sample_count > 50){
                 const int64_t anchor_ns = ts_ns;
                 const int64_t previous_anchor_ns = slave_.last_fsync_ts_ns;
                 const int64_t period_ns = slave_.period_ns;
@@ -108,6 +108,7 @@ uint64_t TimestampTracker::get_slave_timestamp(bool is_fsync, uint64_t *trig_fsy
                         pi_controller_.update(measured_ns - period_ns, 1.0));
                     slave_.period_ns = static_cast<uint32_t>(period_ns + correction_ns);
                 }
+                slave_.sample_count = 0;
             }
 
             // Update the state
@@ -115,7 +116,6 @@ uint64_t TimestampTracker::get_slave_timestamp(bool is_fsync, uint64_t *trig_fsy
             slave_.last_ts_ns += slave_.period_ns;
             slave_.last_fsync_ts_ns = slave_.last_ts_ns;
             slave_.last_trig_fsync_dt_ns = *trig_fsync_dt_ns;
-            slave_.sample_count = 0;
 
             return slave_.last_ts_ns;
         }

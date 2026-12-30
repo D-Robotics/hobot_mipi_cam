@@ -44,6 +44,7 @@
 #include <linux/input-event-codes.h>
 
 #include "event_device.hpp"
+#include "thread_priority.hpp"
 
 namespace imu_sensor
 {
@@ -686,6 +687,8 @@ int event_device::set_path(std::vector<DeviceInfo_T> &dev_info) {
 // 无数据时 epoll_wait 阻塞（带超时上限以驱动卡死检测），零轮询 CPU。
 
 void event_device::pollThread() {
+  // 读取线程提实时优先级（配置了才生效，见 thread_priority.hpp）
+  apply_thread_fifo_priority(thread_prio_, "imu_event_read");
   int index = 0, count = 0, last_count = -1;
   int16_t raw[6] = {0};
   uint64_t frame_time_us = 0;    // 帧采样时刻（帧内 ev.time 同值）

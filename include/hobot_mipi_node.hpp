@@ -41,6 +41,7 @@
 //#include "hb_mem_mgr.h"
 #include "hbm_img_msgs/msg/hbm_msg1080_p.hpp"
 #include "imu_manager.hpp"
+#include "thread_priority.hpp"
 #include <sensor_msgs/msg/imu.hpp>
 #include <tf2_ros/static_transform_broadcaster.h>
 #include <tf2/LinearMath/Matrix3x3.h>
@@ -144,6 +145,9 @@ class MipiCamNode : public rclcpp::Node {
   std::string imu_type_;
   // IMU 采样率（Hz），参数 imu_sample_rate；0 = 沿用驱动默认（X5 为 800Hz）
   int imu_sample_rate_ = imu_sensor::event_device::kDefaultSampleRateHz;
+  // IMU 线程 SCHED_FIFO 优先级（参数 imu_rt_prio，读取+发布线程共用）；
+  // 0 = 保持普通调度
+  int imu_rt_prio_ = imu_sensor::kDefaultImuRtPrio;
   // I2C 兜底后端总线/地址不配置：后端 init 时对具体设备探测
   // lpwm_enable=true（FSYNC 存在）时的启动握手等待：I2C 后端 IMU FIFO
   // 先开流，等"末包带 FSYNC 的批"握手后才 start 相机（init 主线程 cv

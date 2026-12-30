@@ -148,6 +148,17 @@ MipiCamNode::MipiCamNode(const rclcpp::NodeOptions& node_options)
   }
   // I2C 兜底通路的总线/地址不配置：后端 init 时对具体设备探测
   // （枚举 /dev/i2c-N × addr 0x68/0x69，有内核驱动绑定的地址会跳过）
+  // IMU 线程实时优先级：读取线程（event/I2C 后端）与发布线程统一切到
+  // SCHED_FIFO 该优先级；0 = 保持普通调度。无权限时 WARN 并按普通调度
+  // 继续（见 imu/thread_priority.hpp）
+  imu_rt_prio_ = this->declare_parameter<int>(
+      "imu_rt_prio", imu_sensor::kDefaultImuRtPrio);
+  if (imu_rt_prio_ < 0 || imu_rt_prio_ > 99) {
+    RCLCPP_WARN(this->get_logger(),
+                "invalid imu_rt_prio %d (need 0-99), keeping normal scheduling",
+                imu_rt_prio_);
+    imu_rt_prio_ = 0;
+  }
   this->get_parameter<double>("cal_alpha", nodePare_->cal_alpha_);
   this->get_parameter<int>("stream_mode", nodePare_->stream_mode_);
   this->get_parameter<bool>("sub_stream_enable", nodePare_->sub_stream_enable_);
@@ -568,6 +579,7 @@ void MipiCamNode::init() {
 
   imu_manager_ = std::make_shared<imu_sensor::ImuManager>();
   imu_manager_->set_sample_rate(imu_sample_rate_);    // 须在 init_sensor 前配置
+  imu_manager_->set_thread_priority(imu_rt_prio_);    // 读取线程 SCHED_FIFO
   // I2C 兜底后端配置（须在 init_sensor 前）：master 周期取 VIN 实际出帧率
   // max(framerate, sub_framerate)（底层 VIN 以 max 出帧），整µs 截断（同
   // vin.c LPWM 与 SDK tracker 的约定）。FSYNC 启动握手由 lpwm_enable 决定
@@ -716,7 +728,11 @@ void MipiCamNode::init() {
                   "No IMU calibration in EEPROM, publishing raw IMU data");
     }
     is_imu_running_ = true;
-    imu_timer_.emplace_back(std::make_shared<std::thread>([this]() { while(rclcpp::ok()) {this->read_imu_data();}}));
+    // 发布线程提实时优先级（与后端读取线程同档；见 thread_priority.hpp）
+    imu_timer_.emplace_back(std::make_shared<std::thread>([this]() {
+      imu_sensor::apply_thread_fifo_priority(imu_rt_prio_, "imu_pub");
+      while(rclcpp::ok()) {this->read_imu_data();}
+    }));
   } else if (!imu_type_.empty()) {
     // 评测埋点：imu_error（指定了 imu_type 但初始化失败）
     EVAL_LOG(EVAL_EV_IMU_ERROR, "err=imu_init_fail detail=type_%s", imu_type_.c_str());
