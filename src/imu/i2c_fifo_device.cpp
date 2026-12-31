@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "i2c_fifo_device.hpp"
+#include "thread_priority.hpp"
 
 #include <dirent.h>
 #include <unistd.h>
@@ -322,6 +323,8 @@ void i2c_fifo_device::flushQueue()
 
 void i2c_fifo_device::pollThread()
 {
+    // 轮询线程提实时优先级（1ms 节拍对调度延迟敏感；见 thread_priority.hpp）
+    apply_thread_fifo_priority(cfg_.thread_prio, "imu_i2c_poll");
     dsc::ImuHwFifo16Packet raw[kFifoReadCap];
 
     while (is_running_) {

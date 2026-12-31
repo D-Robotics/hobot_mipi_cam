@@ -746,7 +746,8 @@ int HobotMipiCapIml::getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::
 		buff_ptr->master_out_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time;
 	}
 
-	buff_ptr->lock_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - exposure_time;
+	//buff_ptr->lock_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - exposure_time;
+	buff_ptr->lock_ts_ns = out_img.info.tv.tv_sec * 1e9 + out_img.info.tv.tv_usec * 1e3 - exposure_time;
 	
 	// 05-exposure：曝光/触发直接证据。打点在 hbn_vnode_getframe 返回后、
 	// memcpy 之前，避免拷贝耗时污染硬件时戳；exp_us 用 int64 计算，
@@ -1560,13 +1561,20 @@ int HobotMipiCapIml::create_and_run_vflow(pipe_contex_t *pipe_contex) {
 	}
 	pipe_contex->sensor_config.isp_attr->input_mode = 2;
 	if (pipe_contex->cap_info_->lpwm_enable_) {
+		const uint32_t pulse_period_us = 1000000U / vin_fps;
+		const uint32_t high_us = 1000U;
+		const uint32_t remainder_us = 1000000U - pulse_period_us * vin_fps;
+		const uint32_t phase_us = remainder_us + (pulse_period_us - high_us) / 2U;
+		const uint32_t period_us = pulse_period_us - 1U;
+		const uint32_t offset_us = phase_us + 1U;
 		pipe_contex->sensor_config.camera_config->fps = vin_fps;
 		pipe_contex->sensor_config.camera_config->mipi_cfg->rx_attr.fps = vin_fps;
-		int fps_rate = (1000000 / vin_fps);
+		//int fps_rate = (1000000 / vin_fps);
 		pipe_contex->sensor_config.camera_config->sensor_mode = 6;
 		pipe_contex->sensor_config.vin_node_attr->lpwm_attr.enable = 1;
 		for (auto& attr : pipe_contex->sensor_config.vin_node_attr->lpwm_attr.lpwm_chn_attr) {
-			attr.period = fps_rate;
+			attr.period = period_us;
+			attr.offset = offset_us;
 		}
 	} else {
 		//pipe_contex->sensor_config.camera_config->sensor_mode = 1;

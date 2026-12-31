@@ -172,6 +172,7 @@ int ImuManager::tryInitEvent() {
     auto ev = std::make_shared<event_device>();
     ev->set_path(it->second);
     ev->set_sample_rate(sample_rate_hz_);    // 须在 init 前配置
+    ev->set_thread_priority(thread_prio_);   // 读取线程 SCHED_FIFO（0 = 普通）
     if (ev->init() == 0) {
         imu_handle = ev;
         event_handle_ = ev;
@@ -191,6 +192,9 @@ int ImuManager::tryInitI2c() {
     I2cImuConfig cfg = i2c_cfg_;
     if (cfg.odr_hz <= 0) {
         cfg.odr_hz = sample_rate_hz_ > 0 ? sample_rate_hz_ : 200;
+    }
+    if (cfg.thread_prio <= 0) {
+        cfg.thread_prio = thread_prio_;   // 轮询线程 SCHED_FIFO（0 = 普通）
     }
     auto dev = std::make_shared<i2c_fifo_device>();
     dev->set_config(cfg);

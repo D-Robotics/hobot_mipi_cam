@@ -86,6 +86,11 @@ class event_device : public imu_base {
     static constexpr int kDefaultSampleRateHz = 200;
     void set_sample_rate(int hz) { sample_rate_hz_ = hz; }
 
+    // ---- 读取线程实时优先级 ----
+    // init() 前配置；pollThread 入口把自身切到 SCHED_FIFO（见
+    // thread_priority.hpp）。0 = 保持普通调度（默认）
+    void set_thread_priority(int prio) { thread_prio_ = prio; }
+
   private:
     struct EventFrame {          // 队列元素（比 ImuData_T 轻，出队时再换算物理量）
         int16_t raw[6];          // accel xyz + gyro xyz
@@ -123,6 +128,8 @@ class event_device : public imu_base {
 
     // ---- 采样率（ODR）：目标值由 set_sample_rate 配置，原值用于 deinit 恢复 ----
     int sample_rate_hz_ = kDefaultSampleRateHz;
+    // ---- 读取线程 SCHED_FIFO 优先级（set_thread_priority 配置）----
+    int thread_prio_ = 0;
     int orig_accel_rate_mhz_ = 0;       // configure 前的 accel 速率（毫赫兹）
     int orig_gyro_rate_mhz_ = 0;        // configure 前的 gyro 速率（毫赫兹）
     bool sample_rate_changed_ = false;  // configure 写入过 → deinit 恢复
@@ -145,7 +152,7 @@ class event_device : public imu_base {
     std::deque<EventFrame> que_;
 
     // 队列上限：64 帧 ≈ 320ms @200Hz；溢出丢最旧并计数
-    static constexpr size_t kMaxQueueSize = 64;
+    static constexpr size_t kMaxQueueSize = 32;
     // read_data 有界阻塞上限：保证节点线程退出路径不死锁
     // （节点析构顺序是 join 在 release_sensor 之前）
     static constexpr int kReadTimeoutMs = 100;
