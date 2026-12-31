@@ -97,7 +97,7 @@ uint64_t TimestampTracker::get_slave_timestamp(bool is_fsync, uint64_t *trig_fsy
 
             // Period error = measured period - current period
             // 周期误差 = 实测周期 - 当前周期。
-            if(slave_.sample_count > 50){
+            if(slave_.sample_count > 0){
                 const int64_t anchor_ns = ts_ns;
                 const int64_t previous_anchor_ns = slave_.last_fsync_ts_ns;
                 const int64_t period_ns = slave_.period_ns;

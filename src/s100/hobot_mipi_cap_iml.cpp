@@ -1103,7 +1103,8 @@ int HobotMipiCapIml::copyGroupFrameToBuffer(const hbn_vnode_image_group_t &out_i
 		buff_ptr->timestamp = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time / 2;
 		buff_ptr->master_out_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - laps_ns - exposure_time;
 	}
-	buff_ptr->lock_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - exposure_time;
+	//buff_ptr->lock_ts_ns = upts.tv_sec * 1e9 + upts.tv_nsec - exposure_time;
+	buff_ptr->lock_ts_ns = out_img.info.tv.tv_sec * 1e9 + out_img.info.tv.tv_usec * 1e3 - exposure_time;
 			
 	RCLCPP_INFO(rclcpp::get_logger("mipi_cap"),
 			"copy frame, id: %d, timestamps: %f, current uptime: %f, upts_diff: %f, sys_timestamps: %f, HW timestamp: %f, trig timestamp: %f,"
