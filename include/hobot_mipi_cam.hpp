@@ -15,7 +15,7 @@
 #ifndef MIPI_MIPI_CAM_HPP_
 #define MIPI_MIPI_CAM_HPP_
 
-#include "sensor_msgs/msg/camera_info.hpp"
+#include "hobot_mipi_types.h"
 
 #include <string>
 #include <vector>
@@ -55,7 +55,7 @@ class MipiCam
 
   // grabs a new image from the camera
   virtual bool getImage(
-    builtin_interfaces::msg::Time & stamp,
+    mipi_cam::TimeStamp & stamp,
     std::string & encoding,
     uint32_t & height, uint32_t & width, uint32_t & step,
     std::vector<uint8_t> & data, std::string channel) = 0;
@@ -63,19 +63,25 @@ class MipiCam
   // grabs a new hbmem's image hbmem from the camera
   virtual bool getImageMem(
     // uint64_t & stamp,
-    builtin_interfaces::msg::Time & stamp,
+    mipi_cam::TimeStamp & stamp,
     std::array<uint8_t, 12> & encoding,
     uint32_t & height, uint32_t & width, uint32_t & step,
     std::array<uint8_t, 6220800> & data, uint32_t & data_size, std::string channel) = 0;
 
-  // gen camera calibration
-  virtual bool getCamCalibration(sensor_msgs::msg::CameraInfo& cam_info,
-               const std::string &file_path) = 0;
-  virtual bool getDualCamCalibration(sensor_msgs::msg::CameraInfo &cam_info_l,
-                sensor_msgs::msg::CameraInfo &cam_info_r, const std::string &file_path) = 0;
+  // Takes the next frame of a channel out of the pool as it is, without
+  // copying it. nullptr when there is none. The caller hands the frame back
+  // with VideoBuffer::return_empty_que() once it is done with it.
+  // The ROS node does not use this; the ROS-free core library does.
+  virtual std::shared_ptr<VideoBuffer> getVideoBuffer(std::string channel) = 0;
 
-  virtual bool getDualCamCalibrationSub(sensor_msgs::msg::CameraInfo &cam_info_l,
-                                     sensor_msgs::msg::CameraInfo &cam_info_r, const std::string &file_path) = 0;
+  // gen camera calibration
+  virtual bool getCamCalibration(mipi_cam::CameraInfo& cam_info,
+               const std::string &file_path) = 0;
+  virtual bool getDualCamCalibration(mipi_cam::CameraInfo &cam_info_l,
+                mipi_cam::CameraInfo &cam_info_r, const std::string &file_path) = 0;
+
+  virtual bool getDualCamCalibrationSub(mipi_cam::CameraInfo &cam_info_l,
+                                     mipi_cam::CameraInfo &cam_info_r, const std::string &file_path) = 0;
 
   virtual bool isCapturing() = 0;
 };

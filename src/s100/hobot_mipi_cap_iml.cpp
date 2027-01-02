@@ -32,8 +32,8 @@
 
 #include "hobot_mipi_comm.hpp"
 #include "hobot_mipi_cap_iml.hpp"
-#include "sensor_msgs/msg/camera_info.hpp"
-#include "sensor_msgs/distortion_models.hpp"
+#include <numeric>
+#include "hobot_mipi_types.h"
 #include "opencv2/opencv.hpp"
 
 #include "hobot_mipi_calibration.hpp"
@@ -41,7 +41,9 @@
 #include "hb_media_codec.h"
 #include "hb_media_error.h"
 
+#ifndef HOBOT_MIPI_CAM_CORE_BUILD
 #include <rclcpp/rclcpp.hpp>
+#endif
 #include <json/json.h>
 #include "hobot/core/log.h"
 
@@ -289,7 +291,7 @@ int HobotMipiCapIml::mipi_init(MIPI_CAP_INFO_ST &info) {
 	if (cap_info_.gdc_enable_) {
 		vp_sensor_config_t *sensor_cfg = &pipe_contex[0]->sensor_config;
 		if (cam_info_.size() > 0) {
-			sensor_msgs::msg::CameraInfo cal_cam_info;
+			mipi_cam::CameraInfo cal_cam_info;
 			// stream_mode_==1且需旋转(场景5)：先在源分辨率生成纯旋转bin(GDC_r)，矫正bin以pre_rotation
 			// 作用于已旋转图像(与X5 mode-1一致)；mode-0的旋转折入矫正bin(不生成GDC_r)；矫正bin失败时
 			// 旋转bin保留入队，该链退化为仅旋转(X5同款入队时序)
@@ -463,7 +465,7 @@ int HobotMipiCapIml::gsml_init(MIPI_CAP_INFO_ST &info) {
 					ret = create_and_run_vflow_step1(pipe_contex_tmp);
 					ERR_CON_EQ(ret, 0);
 					#if 1
-					std::vector<sensor_msgs::msg::CameraInfo> local_cam_info;
+					std::vector<mipi_cam::CameraInfo> local_cam_info;
 					std::vector<std::shared_ptr<GdcBinBuf_ST>> gdc_bins;
 					if (!link.calibration_file.empty())
 					{
@@ -476,7 +478,7 @@ int HobotMipiCapIml::gsml_init(MIPI_CAP_INFO_ST &info) {
 						}
 						HB_LOG_WARN("mipi_cap",
 										"Dual cal_file_path: %s",  cal_file_path.c_str());
-						sensor_msgs::msg::CameraInfo cam_l, cam_r;
+						mipi_cam::CameraInfo cam_l, cam_r;
 						bool cal_ok = mipi_calibration::GetInstance().getDualCamCalibrationIml(cam_l, cam_r, cal_file_path);
 						if(cal_ok) {
 							local_cam_info = {cam_l, cam_r};
@@ -845,7 +847,7 @@ std::shared_ptr<VideoBuffer> HobotMipiCapIml::getFrame(std::string channel) {
 	}
 	int loop = (1000 / cap_info_.fps + 100) / 10;
 	do {
-		if (!rclcpp::ok()) break;
+		if (!mipi_cam::HostIsRunning()) break;
 
 		if (channel == "single") {
 			buff_ptr = v_buff_que_manger_[0]->get_data_buff();
@@ -1080,7 +1082,7 @@ void HobotMipiCapIml::multiFrameTask() {
 			  HB_LOG_DEBUG("mipi_cap",
 				"select ready, result:%d, max_handle:%d", result, max_handle);
 			  for (int i = 0; i < ochn_fd.size(); i++) {
-				  //if (!rclcpp::ok()) break;
+				  //if (!mipi_cam::HostIsRunning()) break;
 				  if (FD_ISSET(ochn_fd[i], &readfds)) {
 					std::shared_ptr<VideoBuffer> buff_ptr = v_buff_que_manger_[i]->get_empty_buff();
 					if (!buff_ptr) {
@@ -3005,7 +3007,7 @@ int HobotMipiCapIml::create_gsml_gdc_bin(std::shared_ptr<pipe_contex_t> pipe_con
 	}
 	if (cap_info_.gdc_enable_) {
 		if (cam_info_.size() > 0 && gdc_bin_buf_.empty()) {
-			sensor_msgs::msg::CameraInfo cal_cam_info;
+			mipi_cam::CameraInfo cal_cam_info;
 			// stream_mode_==1且需旋转(场景5)：先在源分辨率生成纯旋转bin(GDC_r)，矫正bin以pre_rotation
 			// 作用于已旋转图像；mode-0的旋转折入矫正bin(不生成GDC_r)；矫正bin失败时旋转bin不入队
 			// (gsml路径)，走下方源分辨率回退重新生成
@@ -3080,7 +3082,7 @@ int HobotMipiCapIml::create_gsml_gdc_bin(std::shared_ptr<pipe_contex_t> pipe_con
 
 std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCapIml::create_gsml_gdc_bin_stereo(
 	 std::shared_ptr<pipe_contex_t> pipe_contex,
-	 std::vector<sensor_msgs::msg::CameraInfo> *cam_pair)
+	 std::vector<mipi_cam::CameraInfo> *cam_pair)
 {
 	std::vector<std::shared_ptr<GdcBinBuf_ST>> result;
 
@@ -3158,7 +3160,7 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCapIml::create_gsml_gdc_bin_
 			cal_out_height = src_width;
 		}
 	}
-	std::vector<sensor_msgs::msg::CameraInfo> cal_pair;
+	std::vector<mipi_cam::CameraInfo> cal_pair;
 	auto gdc_bins = gen_gdc_bin_stereo(
 		 cal_in_width, cal_in_height,
 		 cal_out_width, cal_out_height,

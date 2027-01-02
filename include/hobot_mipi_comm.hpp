@@ -189,6 +189,9 @@ class VideoBuffer : public std::enable_shared_from_this<VideoBuffer> {
     raw_buff = other.raw_buff;
     encode = other.encode;
     w_manager = other.w_manager;
+    y_size = other.y_size;
+    uv_size = other.uv_size;
+    vstride = other.vstride;
   }
   uint64_t timestamp;
   uint32_t frame_id;
@@ -197,6 +200,13 @@ class VideoBuffer : public std::enable_shared_from_this<VideoBuffer> {
   int stride;
   uint32_t buff_size;
   uint32_t data_size;
+  // Where the two planes sit inside `buff`: `y_size` bytes of Y, then
+  // `uv_size` bytes of UV. `vstride` is the number of rows a plane was stored
+  // with and `stride` the bytes in each of those rows; both may be larger than
+  // the image. Readers that take the pixels without a copy need them.
+  uint32_t y_size = 0;
+  uint32_t uv_size = 0;
+  int vstride = 0;
   std::vector<char> buff;
   std::vector<char> raw_buff;
   std::string encode;

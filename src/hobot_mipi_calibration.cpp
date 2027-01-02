@@ -1,8 +1,7 @@
 #include "hobot_mipi_calibration.hpp"
 #include "hobot_mipi_comm.hpp"
 
-#include "sensor_msgs/msg/camera_info.hpp"
-#include "sensor_msgs/distortion_models.hpp"
+#include "hobot_mipi_types.h"
 #include "opencv2/opencv.hpp"
 
 #include <string>
@@ -389,9 +388,9 @@ bool mipi_calibration::getCamCalibration_yugang(int i2c_bus, uint16_t i2c_addr) 
 		(head_buf_ptr->camType == 0x11)) {
 		cal_param.cam_info_.resize(2);
 		if (head_buf_ptr->cal_tpye == 0x01) {
-			cal_param.cam_info_[0].distortion_model = cal_param.cam_info_[1].distortion_model = sensor_msgs::distortion_models::EQUIDISTANT;
+			cal_param.cam_info_[0].distortion_model = cal_param.cam_info_[1].distortion_model = mipi_cam::distortion_models::EQUIDISTANT;
 		} else {
-			cal_param.cam_info_[0].distortion_model = cal_param.cam_info_[1].distortion_model = sensor_msgs::distortion_models::PLUMB_BOB;
+			cal_param.cam_info_[0].distortion_model = cal_param.cam_info_[1].distortion_model = mipi_cam::distortion_models::PLUMB_BOB;
 		} 
 		CalDualMDInfo_ST m_d_info_l, m_d_info_r;
 		CalDualRTInfo_ST r_t_info;
@@ -925,13 +924,13 @@ bool mipi_calibration::getCamCalibration_szsyhtl(int i2c_bus, uint16_t i2c_addr)
 	{
 		cal_param.cam_info_[0].distortion_model =
 			 cal_param.cam_info_[1].distortion_model =
-				  sensor_msgs::distortion_models::EQUIDISTANT; // 鱼眼
+				  mipi_cam::distortion_models::EQUIDISTANT; // 鱼眼
 	}
 	else
 	{
 		cal_param.cam_info_[0].distortion_model =
 			 cal_param.cam_info_[1].distortion_model =
-				  sensor_msgs::distortion_models::PLUMB_BOB; // 针孔
+				  mipi_cam::distortion_models::PLUMB_BOB; // 针孔
 	}
 	CalDualMDInfo_ST m_d_info_l, m_d_info_r;
 	CalDualRTInfo_ST r_t_info;
@@ -1193,9 +1192,9 @@ bool mipi_calibration::getCamCalibration_union(int i2c_bus, uint16_t i2c_addr) {
 	  if ((head_buf_ptr->camType == 0x01) || (head_buf_ptr->camType == 0x11)) {
 		  cal_param.cam_info_.resize(2);
 		  if (head_buf_ptr->cal_tpye == 0x01) {
-			cal_param.cam_info_[0].distortion_model = cal_param.cam_info_[1].distortion_model = sensor_msgs::distortion_models::EQUIDISTANT;
+			cal_param.cam_info_[0].distortion_model = cal_param.cam_info_[1].distortion_model = mipi_cam::distortion_models::EQUIDISTANT;
 		  } else {
-			cal_param.cam_info_[0].distortion_model = cal_param.cam_info_[1].distortion_model = sensor_msgs::distortion_models::PLUMB_BOB;
+			cal_param.cam_info_[0].distortion_model = cal_param.cam_info_[1].distortion_model = mipi_cam::distortion_models::PLUMB_BOB;
 		  } 
 		  CalDualMDInfo_d_ST m_d_info_l, m_d_info_r;
 		  CalDualRTInfo_d_ST r_t_info;
@@ -1316,7 +1315,7 @@ bool mipi_calibration::getCamCalibration_union(int i2c_bus, uint16_t i2c_addr) {
 			&& m_d_info_l.d[7] == 0.0 && m_d_info_r.d[7] == 0.0) {
 				// if cal_tpye is 0x00 and d[2] d[3] d[6] d[7] are all 0, then change to fisheye calibration
 				HB_LOG_WARN("mipi_cap", "change to fisheye calibration");
-				cal_param.cam_info_[0].distortion_model = cal_param.cam_info_[1].distortion_model = sensor_msgs::distortion_models::EQUIDISTANT;
+				cal_param.cam_info_[0].distortion_model = cal_param.cam_info_[1].distortion_model = mipi_cam::distortion_models::EQUIDISTANT;
 				head_buf_ptr->cal_tpye = 0x01;
 				head_buf_ptr->d_num = 4;
 				cal_param.cam_info_[0].d.resize(4);
@@ -1624,9 +1623,9 @@ bool mipi_calibration::getCamCalibration_abham(int i2c_bus, uint16_t i2c_addr) {
 	  if (head_buf_ptr->camType == 0x01) {
 		  cal_param.cam_info_.resize(2);
 		  if (head_buf_ptr->cal_tpye == 0x01) {
-			cal_param.cam_info_[0].distortion_model = cal_param.cam_info_[1].distortion_model = sensor_msgs::distortion_models::EQUIDISTANT;
+			cal_param.cam_info_[0].distortion_model = cal_param.cam_info_[1].distortion_model = mipi_cam::distortion_models::EQUIDISTANT;
 		  } else {
-			cal_param.cam_info_[0].distortion_model = cal_param.cam_info_[1].distortion_model = sensor_msgs::distortion_models::PLUMB_BOB;
+			cal_param.cam_info_[0].distortion_model = cal_param.cam_info_[1].distortion_model = mipi_cam::distortion_models::PLUMB_BOB;
 		  } 
 		  CalDualMDInfo_ST m_d_info_l, m_d_info_r;
 		  CalDualRTInfo_ST r_t_info;
@@ -1816,7 +1815,7 @@ bool mipi_calibration::getCamCalibration_abham(int i2c_bus, uint16_t i2c_addr) {
   }
 
 
-bool mipi_calibration::getDualCamCalibrationFromEeprom_230ai(std::vector<sensor_msgs::msg::CameraInfo> &cam_info) {
+bool mipi_calibration::getDualCamCalibrationFromEeprom_230ai(std::vector<mipi_cam::CameraInfo> &cam_info) {
   int i2c_bus;
   uint16_t i2c_addr;
   std::string device;
@@ -1839,7 +1838,7 @@ bool mipi_calibration::getDualCamCalibrationFromEeprom_230ai(std::vector<sensor_
   });
   if (((sum % 255) + 1) == chech_value) {
 	cam_info.resize(2);
-	cam_info[0].distortion_model = cam_info[1].distortion_model = sensor_msgs::distortion_models::PLUMB_BOB;
+	cam_info[0].distortion_model = cam_info[1].distortion_model = mipi_cam::distortion_models::PLUMB_BOB;
 	CalDualCamInfo_ST* i2c_buf_ptr = (CalDualCamInfo_ST *)i2c_buf.data();
 	int width = (i2c_buf_ptr->h_v[0] << 8) | i2c_buf_ptr->h_v[1];
 	int height = (i2c_buf_ptr->h_v[2] << 8) | i2c_buf_ptr->h_v[3];
@@ -1918,7 +1917,7 @@ bool mipi_calibration::getDualCamCalibrationFromEeprom_230ai(std::vector<sensor_
   return false;
 }
 
-bool mipi_calibration::getDualCamCalibrationFromEeprom_baolong(std::vector<sensor_msgs::msg::CameraInfo> &cam_info)
+bool mipi_calibration::getDualCamCalibrationFromEeprom_baolong(std::vector<mipi_cam::CameraInfo> &cam_info)
 {
 	int i2c_bus = -1;
 	uint16_t i2c_addr = 0;
@@ -1994,7 +1993,7 @@ bool mipi_calibration::getDualCamCalibrationFromEeprom_baolong(std::vector<senso
 	{
 		cam_info[idx].width = IMAGE_WIDTH;
 		cam_info[idx].height = IMAGE_HEIGHT;
-		cam_info[idx].distortion_model = sensor_msgs::distortion_models::RATIONAL_POLYNOMIAL;
+		cam_info[idx].distortion_model = mipi_cam::distortion_models::RATIONAL_POLYNOMIAL;
 	}
 	cam_info[0].k = {
 		 static_cast<double>(cal->fxl), 0.0, static_cast<double>(cal->cxl),
@@ -2135,7 +2134,7 @@ bool mipi_calibration::getDualCamCalibrationFromEeprom_baolong(std::vector<senso
 
 
 
-bool mipi_calibration::getDualCamCalibrationIml(sensor_msgs::msg::CameraInfo &cam_info_l, sensor_msgs::msg::CameraInfo &cam_info_r,
+bool mipi_calibration::getDualCamCalibrationIml(mipi_cam::CameraInfo &cam_info_l, mipi_cam::CameraInfo &cam_info_r,
 																const std::string &file_path)
 {
 	HB_LOG_INFO("mipi_cam", "cal_file:%s", file_path.c_str());
@@ -2219,11 +2218,11 @@ bool mipi_calibration::getDualCamCalibrationIml(sensor_msgs::msg::CameraInfo &ca
 		std::copy(P.ptr<double>(0), P.ptr<double>(0) + P.total(), cam_info_r.p.begin());
 		if (dist_model == "fisheye")
 		{
-			cam_info_l.distortion_model = cam_info_r.distortion_model = sensor_msgs::distortion_models::EQUIDISTANT;
+			cam_info_l.distortion_model = cam_info_r.distortion_model = mipi_cam::distortion_models::EQUIDISTANT;
 		}
 		else
 		{
-			cam_info_l.distortion_model = cam_info_r.distortion_model = sensor_msgs::distortion_models::PLUMB_BOB;
+			cam_info_l.distortion_model = cam_info_r.distortion_model = mipi_cam::distortion_models::PLUMB_BOB;
 			HB_LOG_INFO("mipi_cam",
 							"Camera calibration file did not specify distortion model, "
 							"assuming plumb bob");
@@ -2241,7 +2240,7 @@ bool mipi_calibration::getDualCamCalibrationIml(sensor_msgs::msg::CameraInfo &ca
 	}
 }
 
-bool mipi_calibration::getCamCalibrationIml_single(sensor_msgs::msg::CameraInfo &cam_info,
+bool mipi_calibration::getCamCalibrationIml_single(mipi_cam::CameraInfo &cam_info,
 																	const std::string &file_path)
 {
 	try
@@ -2310,7 +2309,7 @@ bool mipi_calibration::getCamCalibrationIml_single(sensor_msgs::msg::CameraInfo 
 		}
 		else
 		{
-			cam_info.distortion_model = sensor_msgs::distortion_models::PLUMB_BOB;
+			cam_info.distortion_model = mipi_cam::distortion_models::PLUMB_BOB;
 			HB_LOG_INFO("mipi_cam",
 							"Camera calibration file did not specify distortion model, "
 							"assuming plumb bob");

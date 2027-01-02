@@ -14,13 +14,13 @@
 
 #include "hobot_mipi_comm.hpp"
 #include "hobot_mipi_cap_iml.hpp"
-#include "sensor_msgs/msg/camera_info.hpp"
-#include "sensor_msgs/distortion_models.hpp"
+#include "hobot_mipi_types.h"
 #include "opencv2/opencv.hpp"
 
 #include "hobot_mipi_calibration.hpp"
 
 #include <string>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -42,7 +42,6 @@
 #include "hb_media_codec.h"
 #include "hb_media_error.h"
 
-#include <rclcpp/rclcpp.hpp>
 #include <json/json.h>
 #include "hobot/core/log.h"
 #include "hobot_mipi_cap.hpp"
@@ -66,12 +65,22 @@ int32_t HobotMipiCap::gen_gdc_cfg(param_t *param, window_t *wnds, uint32_t wnd_n
 }
 
 long long TOLERANCE = 52*1000*1000; // ms
+// The ROS build ends these threads when ROS shuts down, as it always did.
+// The core library has no ROS to wait for: stop() sets sync_stop_.
+bool HobotMipiCap::SyncThreadsMayRun() {
+#ifdef HOBOT_MIPI_CAM_CORE_BUILD
+  return !sync_stop_.load();
+#else
+  return mipi_cam::HostIsRunning();
+#endif
+}
+
 void HobotMipiCap::sync_task() {
 	TOLERANCE = 500000000 / cap_info_.fps;
 	using clock = std::chrono::steady_clock;
 	auto last_time = clock::now();
 
-	while (rclcpp::ok()) {
+	while (SyncThreadsMayRun()) {
 	  std::vector<std::shared_ptr<VideoBuffer>> frames;
 
 	  std::for_each(v_frame_que_.begin(), v_frame_que_.end(), [&](auto &frame_que) {
@@ -168,7 +177,7 @@ void HobotMipiCap::sub_sync_task() {
 	using clock = std::chrono::steady_clock;
 	auto last_time = clock::now();
 
-	while (rclcpp::ok()) {
+	while (SyncThreadsMayRun()) {
 	  std::vector<std::shared_ptr<VideoBuffer>> frames;
 
 	  std::for_each(v_sub_frame_que_.begin(), v_sub_frame_que_.end(), [&](auto &frame_que) {
@@ -280,8 +289,8 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::get_gdc_bin(std::string gdc_bin_file
 		HB_LOG_INFO("mipi_cap","gdc_bin_file is empty\n");
 		return nullptr;
 	}
-	rcpputils::fs::path file_path = gdc_bin_file;
-	if (!(rcpputils::fs::exists(file_path) && rcpputils::fs::is_regular_file(file_path))) {
+	std::filesystem::path file_path = gdc_bin_file;
+	if (!(std::filesystem::exists(file_path) && std::filesystem::is_regular_file(file_path))) {
 		HB_LOG_INFO("mipi_cap","The gdc bin file %s, isn't exist or is path\n", gdc_bin_file.c_str());
 		return nullptr;
 	}
@@ -335,7 +344,7 @@ double  heigh_tmp;
 static int save_gdc_bin = 0;
 
 std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCap::gen_gdc_bin_stereo(int in_width, int in_height,int out_width, int out_height, 
-		std::vector<sensor_msgs::msg::CameraInfo> &cam_info, std::vector<sensor_msgs::msg::CameraInfo> &cal_cam_info,
+		std::vector<mipi_cam::CameraInfo> &cam_info, std::vector<mipi_cam::CameraInfo> &cal_cam_info,
 		double rotation, double cal_rotate, double cal_alpha, bool pre_rotation) {
 	std::vector<std::shared_ptr<GdcBinBuf_ST>> gdc_bin_buf;
 	if (in_width <= 0 || in_height<= 0 || out_width <= 0 || out_height <= 0 || cam_info.size() != 2) {
@@ -449,7 +458,7 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCap::gen_gdc_bin_stereo(int 
 	//double alpha = 0;
 	// TODO: Set alpha from config
 	// cv::stereoRectify(Kl, Dl, Kr, Dr, cv::Size(in_gdc_width, in_gdc_height), R_rl, t_rl, Rl, Rr, Pl, Pr, Q, cv::CALIB_ZERO_DISPARITY, 0.391 ,cv::Size(out_gdc_width, out_gdc_height));
-	if (cam_info[0].distortion_model == sensor_msgs::distortion_models::EQUIDISTANT) {
+	if (cam_info[0].distortion_model == mipi_cam::distortion_models::EQUIDISTANT) {
 		if (target_hfov <= 0) {
 			fov_scale = find_best_fov_scale(Kl, Dl, Kr, Dr, R_rl, t_rl, cv::Size(in_gdc_width, in_gdc_height), cv::Size(out_gdc_width, out_gdc_height));
 		} else {
@@ -813,7 +822,7 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCap::gen_gdc_bin_stereo(int 
 	RT = cv::Mat::eye(3, 4, CV_64F);
 	cv::Mat P = K * RT;
 
-	sensor_msgs::msg::CameraInfo tmp_cam_info; 
+	mipi_cam::CameraInfo tmp_cam_info; 
 	tmp_cam_info.width = out_width;
 	tmp_cam_info.height = out_height;
 	tmp_cam_info.d.resize(5, 0.0);
@@ -869,7 +878,7 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCap::gen_gdc_bin_stereo(int 
 			break;
     }
 
-	sensor_msgs::msg::CameraInfo tmp_cam_info; 
+	mipi_cam::CameraInfo tmp_cam_info; 
 	tmp_cam_info.width = out_width;
 	tmp_cam_info.height = out_height;
 	tmp_cam_info.d.resize(5, 0.0);
@@ -1149,7 +1158,7 @@ bool HobotMipiCap::computeFisheyeStereoParamsFromFOV(
 }
 
 std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin(int in_width, int in_height,int out_width, int out_height,
-       sensor_msgs::msg::CameraInfo *cam_info, sensor_msgs::msg::CameraInfo *cal_cam_info,
+       mipi_cam::CameraInfo *cam_info, mipi_cam::CameraInfo *cal_cam_info,
 	   double rotation, double cal_rotate, double cal_alpha, bool pre_rotation) {
 	if (in_width <= 0 || in_height<= 0 || out_width <= 0 || out_height <= 0 ||  cam_info == nullptr || cal_cam_info == nullptr) {
 		return nullptr;
@@ -1280,7 +1289,7 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin(int in_width, int in_hei
 
 	cv::Mat undistmap1l, undistmap2l;
 	cv::Mat new_K;
-	if (cam_info->distortion_model == sensor_msgs::distortion_models::EQUIDISTANT) {
+	if (cam_info->distortion_model == mipi_cam::distortion_models::EQUIDISTANT) {
 		double balance = alpha;
 		cv::Mat tmp_P;
 		cv::fisheye::estimateNewCameraMatrixForUndistortRectify(K, D, cv::Size(in_width, in_height), cv::Matx33d::eye(), tmp_P, alpha, cv::Size(out_gdc_width, out_gdc_height));
@@ -1476,7 +1485,7 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin(int in_width, int in_hei
  * 用 cv::fisheye::initUndistortRectifyMap 生成映射；target_hfov<=0 自动搜索映射全有效的最大水平FOV，>0 指定目标水平FOV(度)；
  * 映射点上下界都clamp防GDC越界采样。仅供新增单目链路调用，不改动既有行为。 */
 std::shared_ptr<GdcBinBuf_ST> HobotMipiCap::gen_gdc_bin_mono_fisheye(int in_width, int in_height,int out_width, int out_height,
-       sensor_msgs::msg::CameraInfo *cam_info, sensor_msgs::msg::CameraInfo *cal_cam_info,
+       mipi_cam::CameraInfo *cam_info, mipi_cam::CameraInfo *cal_cam_info,
 	   double rotation, double cal_rotate, double target_hfov) {
 	if (in_width <= 0 || in_height<= 0 || out_width <= 0 || out_height <= 0 ||  cam_info == nullptr || cal_cam_info == nullptr) {
 		return nullptr;

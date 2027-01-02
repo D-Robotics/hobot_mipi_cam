@@ -32,8 +32,8 @@
 
 #include "hobot_mipi_comm.hpp"
 #include "hobot_mipi_cap_iml.hpp"
-#include "sensor_msgs/msg/camera_info.hpp"
-#include "sensor_msgs/distortion_models.hpp"
+#include <numeric>
+#include "hobot_mipi_types.h"
 #include "opencv2/opencv.hpp"
 
 #include "hobot_mipi_calibration.hpp"
@@ -41,7 +41,9 @@
 #include "hb_media_codec.h"
 #include "hb_media_error.h"
 
+#ifndef HOBOT_MIPI_CAM_CORE_BUILD
 #include <rclcpp/rclcpp.hpp>
+#endif
 #include <json/json.h>
 #include "hobot/core/log.h"
 
@@ -251,7 +253,7 @@ int HobotMipiCapIml::mipi_init(MIPI_CAP_INFO_ST &info) {
 	if (cap_info_.gdc_enable_) {
 		vp_sensor_config_t *sensor_cfg = &pipe_contex[0]->sensor_config;
 		if (cam_info_.size() > 0) {
-			sensor_msgs::msg::CameraInfo cal_cam_info;
+			mipi_cam::CameraInfo cal_cam_info;
 			if (cal_tpye_ == 0) {
 				auto gdc_bin = gen_gdc_bin(sensor_cfg->isp_cfg->isp_attr.size.width, sensor_cfg->isp_cfg->isp_attr.size.height,
 						cap_info_.width, cap_info_.height, &cam_info_[0], &cal_cam_info, cap_info_.rotation_, cap_info_.cal_rotation_);
@@ -402,7 +404,7 @@ int HobotMipiCapIml::gsml_init(MIPI_CAP_INFO_ST &info) {
 					ret = create_and_run_vflow_step1(pipe_contex_tmp);
 					ERR_CON_EQ(ret, 0);
 					#if 1
-					std::vector<sensor_msgs::msg::CameraInfo> local_cam_info;
+					std::vector<mipi_cam::CameraInfo> local_cam_info;
 					std::vector<std::shared_ptr<GdcBinBuf_ST>> gdc_bins;
 					if (!link.calibration_file.empty())
 					{
@@ -415,7 +417,7 @@ int HobotMipiCapIml::gsml_init(MIPI_CAP_INFO_ST &info) {
 						}
 						HB_LOG_WARN("mipi_cap",
 										"Dual cal_file_path: %s",  cal_file_path.c_str());
-						sensor_msgs::msg::CameraInfo cam_l, cam_r;
+						mipi_cam::CameraInfo cam_l, cam_r;
 						bool cal_ok = mipi_calibration::GetInstance().getDualCamCalibrationIml(cam_l, cam_r, cal_file_path);
 						if(cal_ok) {
 							local_cam_info = {cam_l, cam_r};
@@ -665,7 +667,7 @@ int HobotMipiCapIml::gsml_init_hsmt(const GSML_CONFIG_ST &gsml_cfg) {
 			}
 			HB_LOG_WARN("mipi_cap",
 							"HSMT cal_file_path: %s", cal_file_path.c_str());
-			sensor_msgs::msg::CameraInfo cam_single;
+			mipi_cam::CameraInfo cam_single;
 			bool cal_ok = mipi_calibration::GetInstance().getCamCalibrationIml_single(cam_single, cal_file_path);
 			if (cal_ok) {
 				auto gdc_bin = create_gsml_gdc_bin_single(pipe_contex_tmp, &cam_single);
@@ -813,7 +815,7 @@ std::shared_ptr<VideoBuffer> HobotMipiCapIml::getFrame(std::string channel) {
 	}
 	int loop = (1000 / cap_info_.fps + 100) / 10;
 	do {
-		if (!rclcpp::ok()) break;
+		if (!mipi_cam::HostIsRunning()) break;
 
 		if (channel == "single") {
 			buff_ptr = v_buff_que_manger_[0]->get_data_buff();
@@ -1052,7 +1054,7 @@ void HobotMipiCapIml::multiFrameTask() {
 		  continue;
 	  } else {
 		  for (int i = 0; i < ochn_fd.size(); i++) {
-			  //if (!rclcpp::ok()) break;
+			  //if (!mipi_cam::HostIsRunning()) break;
 			  if (FD_ISSET(ochn_fd[i], &readfds)) {
 				std::shared_ptr<VideoBuffer> buff_ptr = v_buff_que_manger_[i]->get_empty_buff();
 				if (buff_ptr) {
@@ -2466,7 +2468,7 @@ int HobotMipiCapIml::create_gsml_gdc_bin(std::shared_ptr<pipe_contex_t> pipe_con
 	}
 	if (cap_info_.gdc_enable_) {
 		if (cam_info_.size() > 0 && gdc_bin_buf_.empty()) {
-			sensor_msgs::msg::CameraInfo cal_cam_info;
+			mipi_cam::CameraInfo cal_cam_info;
 			if (cal_tpye_ == 0) {
 				auto gdc_bin = gen_gdc_bin(pipe_contex->sensor_config.isp_cfg->isp_attr.size.width, pipe_contex->sensor_config.isp_cfg->isp_attr.size.height,
 						cap_info_.width, cap_info_.height, &cam_info_[0], &cal_cam_info, cap_info_.rotation_, cap_info_.cal_rotation_);
@@ -2506,7 +2508,7 @@ int HobotMipiCapIml::create_gsml_gdc_bin(std::shared_ptr<pipe_contex_t> pipe_con
 
 std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCapIml::create_gsml_gdc_bin_stereo(
 	 std::shared_ptr<pipe_contex_t> pipe_contex,
-	 std::vector<sensor_msgs::msg::CameraInfo> *cam_pair)
+	 std::vector<mipi_cam::CameraInfo> *cam_pair)
 {
 	std::vector<std::shared_ptr<GdcBinBuf_ST>> result;
 
@@ -2558,7 +2560,7 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCapIml::create_gsml_gdc_bin_
 					">>> create_gsml_gdc_bin_stereo: src=%dx%d, dst=%dx%d, rotation=%.1f, cal_rotation=%.1f",
 					src_width, src_height, cap_info_.width, cap_info_.height,
 					cap_info_.rotation_, cap_info_.cal_rotation_);
-	std::vector<sensor_msgs::msg::CameraInfo> cal_pair;
+	std::vector<mipi_cam::CameraInfo> cal_pair;
 	auto gdc_bins = gen_gdc_bin_stereo(
 		 src_width, src_height,
 		 cap_info_.width, cap_info_.height,
@@ -2589,7 +2591,7 @@ std::vector<std::shared_ptr<GdcBinBuf_ST>> HobotMipiCapIml::create_gsml_gdc_bin_
  * 仅供 gsml_init_hsmt 使用，不影响双目/GMSL 既有路径 */
 std::shared_ptr<GdcBinBuf_ST> HobotMipiCapIml::create_gsml_gdc_bin_single(
 	 std::shared_ptr<pipe_contex_t> pipe_contex,
-	 sensor_msgs::msg::CameraInfo *cam_info)
+	 mipi_cam::CameraInfo *cam_info)
 {
 	if (pipe_contex == nullptr || cam_info == nullptr)
 	{
@@ -2640,9 +2642,9 @@ std::shared_ptr<GdcBinBuf_ST> HobotMipiCapIml::create_gsml_gdc_bin_single(
 					src_width, src_height, cap_info_.width, cap_info_.height,
 					cap_info_.rotation_, cap_info_.cal_rotation_);
 
-	sensor_msgs::msg::CameraInfo cal_cam_info;
+	mipi_cam::CameraInfo cal_cam_info;
 	std::shared_ptr<GdcBinBuf_ST> gdc_bin;
-	if (cam_info->distortion_model == sensor_msgs::distortion_models::EQUIDISTANT) {
+	if (cam_info->distortion_model == mipi_cam::distortion_models::EQUIDISTANT) {
 		/* 鱼眼走单目鱼眼专用路径（cv::fisheye映射+有效视场搜索）。
 		 * cal_alpha_ 语义同双目鱼眼：>0 指定目标水平FOV(度)，<=0 自动选最大安全视场 */
 		gdc_bin = gen_gdc_bin_mono_fisheye(

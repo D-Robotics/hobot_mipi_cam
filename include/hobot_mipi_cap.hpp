@@ -22,6 +22,7 @@
 #include <queue>
 #include <thread>
 #include <mutex>
+#include <atomic>
 #if defined(PLATFORM_S100) || defined(PLATFORM_S600)
 #include "hb_gdc_cfg.h"
 #include "gdc_cfg.h"
@@ -30,7 +31,7 @@
 #include "gdc_bin_cfg.h"
 #endif  
 #include "hobot_mipi_comm.hpp"
-#include "sensor_msgs/msg/camera_info.hpp"
+#include "hobot_mipi_types.h"
 #include "hobot_mipi_calibration.hpp"
 #include "opencv2/opencv.hpp"
 
@@ -86,16 +87,16 @@ class HobotMipiCap {
     return 0;
   }
 
-  virtual int setCamInfo(std::vector<sensor_msgs::msg::CameraInfo> info) {
+  virtual int setCamInfo(std::vector<mipi_cam::CameraInfo> info) {
     cam_info_ = info;
     return 0;
   }
 
-  virtual std::vector<sensor_msgs::msg::CameraInfo>* getCalCamInfo() {
+  virtual std::vector<mipi_cam::CameraInfo>* getCalCamInfo() {
     return &cal_cam_info_;
   }
 
-  virtual std::vector<sensor_msgs::msg::CameraInfo>* getCalCamInfoSub()
+  virtual std::vector<mipi_cam::CameraInfo>* getCalCamInfoSub()
   {
     return &cal_cam_info_sub_;
   }
@@ -103,12 +104,15 @@ class HobotMipiCap {
 #if 1
  protected:
   MIPI_CAP_INFO_ST cap_info_;
-  std::vector<sensor_msgs::msg::CameraInfo> cam_info_;
-  std::vector<sensor_msgs::msg::CameraInfo> cal_cam_info_;
-  std::vector<sensor_msgs::msg::CameraInfo> cal_cam_info_sub_;
+  std::vector<mipi_cam::CameraInfo> cam_info_;
+  std::vector<mipi_cam::CameraInfo> cal_cam_info_;
+  std::vector<mipi_cam::CameraInfo> cal_cam_info_sub_;
 
   std::shared_ptr<std::thread> sync_task_ = nullptr;
   std::shared_ptr<std::thread> sub_sync_task_ = nullptr;
+  // Set by stop() and cleared by start(). The core library ends the two sync
+  // threads with it; the ROS node ends them as before, with rclcpp::ok().
+  std::atomic<bool> sync_stop_{false};
 
   std::vector<std::shared_ptr<BuffQueueManage>> v_buff_que_manger_;
   std::shared_ptr<BuffQueueManage> combine_buff_que_manger_;
@@ -119,19 +123,22 @@ class HobotMipiCap {
 
   void free_gdc_cfg(void *buf_ptr);
   int32_t gen_gdc_cfg(param_t *param, window_t *wnds, uint32_t wnd_num, void **cfg_buf, uint64_t *cfg_size);
+  // How long the two sync threads run: in the ROS node until ROS shuts down,
+  // in the core library until stop().
+  bool SyncThreadsMayRun();
   virtual void sync_task();
   virtual void sub_sync_task();
   virtual bool isSynced(const std::vector<std::shared_ptr<VideoBuffer>> &frames, long long tolerance);
 
   virtual std::shared_ptr<GdcBinBuf_ST> get_gdc_bin(std::string gdc_bin_file);
   virtual std::vector<std::shared_ptr<GdcBinBuf_ST>> gen_gdc_bin_stereo(int gdc_width, int gdc_height,int out_width, int out_height, 
-		std::vector<sensor_msgs::msg::CameraInfo> &cam_info, std::vector<sensor_msgs::msg::CameraInfo> &cal_cam_info,
+		std::vector<mipi_cam::CameraInfo> &cam_info, std::vector<mipi_cam::CameraInfo> &cal_cam_info,
     double rotation = 0.0, double cal_rotate = 0.0, double cla_alpha = 0.0, bool pre_rotation = false);
   virtual std::shared_ptr<GdcBinBuf_ST> gen_gdc_bin(int gdc_width, int gdc_height,int out_width, int out_height,
-       sensor_msgs::msg::CameraInfo *cam_info, sensor_msgs::msg::CameraInfo *cal_cam_info,
+       mipi_cam::CameraInfo *cam_info, mipi_cam::CameraInfo *cal_cam_info,
        double rotation = 0.0, double cal_rotate = 0.0, double cla_alpha = 0.0, bool pre_rotation = false);
   virtual std::shared_ptr<GdcBinBuf_ST> gen_gdc_bin_mono_fisheye(int gdc_width, int gdc_height,int out_width, int out_height,
-       sensor_msgs::msg::CameraInfo *cam_info, sensor_msgs::msg::CameraInfo *cal_cam_info,
+       mipi_cam::CameraInfo *cam_info, mipi_cam::CameraInfo *cal_cam_info,
        double rotation = 0.0, double cal_rotate = 0.0, double target_hfov = 0.0);
   virtual std::shared_ptr<GdcBinBuf_ST> gen_gdc_bin_rotation(int gdc_width, int gdc_height,int out_width, int out_height, double rotation);
   virtual std::shared_ptr<GdcBinBuf_ST> gen_gdc_bin_json(std::string file);

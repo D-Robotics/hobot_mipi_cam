@@ -195,7 +195,7 @@ class HobotMipiCapIml : public HobotMipiCap {
   int create_camera_node(std::shared_ptr<pipe_contex_t> pipe_contex, int link_port);
 
   int create_gsml_gdc_bin(std::shared_ptr<pipe_contex_t> pipe_contex);
-  std::vector<std::shared_ptr<GdcBinBuf_ST>> create_gsml_gdc_bin_stereo(std::shared_ptr<pipe_contex_t> pipe_contex, std::vector<sensor_msgs::msg::CameraInfo> *cam_pair);
+  std::vector<std::shared_ptr<GdcBinBuf_ST>> create_gsml_gdc_bin_stereo(std::shared_ptr<pipe_contex_t> pipe_contex, std::vector<mipi_cam::CameraInfo> *cam_pair);
   bool read_gsml_config(std::string gsml_cfg_file);
 
   void pipeline_connect_param_init(std::shared_ptr<pipe_contex_t> pipe_contex);

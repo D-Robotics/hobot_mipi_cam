@@ -16,7 +16,6 @@
 #define HOBOT_ICM42688_HPP_
 
 #include "imu_base.hpp"
-#include <rclcpp/rclcpp.hpp>
 
 namespace imu_sensor
 {

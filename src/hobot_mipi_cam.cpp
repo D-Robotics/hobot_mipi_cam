@@ -18,8 +18,7 @@
 #include "hobot_mipi_factory.hpp"
 #include "hobot_mipi_calibration.hpp"
 
-#include "sensor_msgs/distortion_models.hpp"
-#include <rclcpp/rclcpp.hpp>
+#include "hobot_mipi_types.h"
 
 #include <errno.h>
 #include <malloc.h>
@@ -106,27 +105,30 @@ class MipiCamIml : public MipiCam {
 
   // grabs a new image from the camera
   bool getImage(
-      builtin_interfaces::msg::Time & stamp,
+      mipi_cam::TimeStamp & stamp,
       std::string & encoding,
       uint32_t & height, uint32_t & width,
       uint32_t & step, std::vector<uint8_t> & data, std::string channel);
 
   // grabs a new hbmem's image hbmem from the camera
   bool getImageMem(
-      builtin_interfaces::msg::Time & stamp,
+      mipi_cam::TimeStamp & stamp,
       std::array<uint8_t, 12> & encoding,
       uint32_t & height, uint32_t & width, uint32_t & step,
       std::array<uint8_t, 6220800> & data, uint32_t & data_size, std::string channel);
 
+  // Takes the next frame of a channel without copying it
+  std::shared_ptr<VideoBuffer> getVideoBuffer(std::string channel);
+
   // gen camera calibration
-  bool getCamCalibration(sensor_msgs::msg::CameraInfo& cam_info,
+  bool getCamCalibration(mipi_cam::CameraInfo& cam_info,
                          const std::string &file_path);
 
-  bool getDualCamCalibration(sensor_msgs::msg::CameraInfo &cam_info_l,
-                             sensor_msgs::msg::CameraInfo &cam_info_r, const std::string &file_path);
+  bool getDualCamCalibration(mipi_cam::CameraInfo &cam_info_l,
+                             mipi_cam::CameraInfo &cam_info_r, const std::string &file_path);
 
-  bool getDualCamCalibrationSub(sensor_msgs::msg::CameraInfo &cam_info_l,
-                                sensor_msgs::msg::CameraInfo &cam_info_r, const std::string &file_path);
+  bool getDualCamCalibrationSub(mipi_cam::CameraInfo &cam_info_l,
+                                mipi_cam::CameraInfo &cam_info_r, const std::string &file_path);
 
   bool isCapturing();
 
@@ -134,13 +136,13 @@ class MipiCamIml : public MipiCam {
   inline void NV12_TO_BGR24(unsigned char *_src, unsigned char *_RGBOut, int width, int height);
 
   // gen camera calibration
-  // bool getCamCalibrationIml(sensor_msgs::msg::CameraInfo& cam_info,
+  // bool getCamCalibrationIml(mipi_cam::CameraInfo& cam_info,
   //                           const std::string &file_path);
 
-  // bool getDualCamCalibrationIml(sensor_msgs::msg::CameraInfo &cam_info_l,
-  //                               sensor_msgs::msg::CameraInfo &cam_info_r, const std::string &file_path);
+  // bool getDualCamCalibrationIml(mipi_cam::CameraInfo &cam_info_l,
+  //                               mipi_cam::CameraInfo &cam_info_r, const std::string &file_path);
 
-  void scaleSubStreamCamInfo(sensor_msgs::msg::CameraInfo &cam_info, int target_w, int target_h);
+  void scaleSubStreamCamInfo(mipi_cam::CameraInfo &cam_info, int target_w, int target_h);
 
   typedef struct camera_image_s {
     int width;
@@ -229,13 +231,13 @@ int MipiCamIml::init(std::shared_ptr<struct NodePara> para) {
     return -1;
   }
   if ( cap_info_.device_mode_ == "dual") {
-    std::vector<sensor_msgs::msg::CameraInfo> cam_info_v;
+    std::vector<mipi_cam::CameraInfo> cam_info_v;
     cam_info_v.resize(2);
     if (mipi_calibration::GetInstance().getDualCamCalibrationIml(cam_info_v[0], cam_info_v[1], nodePare_->camera_calibration_file_path_)) {
       mipiCap_ptr_->setCamInfo(cam_info_v);
     }
   } else {
-    std::vector<sensor_msgs::msg::CameraInfo> cam_info_v;
+    std::vector<mipi_cam::CameraInfo> cam_info_v;
     cam_info_v.resize(1);
     if (mipi_calibration::GetInstance().getCamCalibrationIml_single(cam_info_v[0], nodePare_->camera_calibration_file_path_)) {
       mipiCap_ptr_->setCamInfo(cam_info_v);
@@ -322,7 +324,7 @@ int MipiCamIml::stop() {
 
 bool MipiCamIml::isCapturing() { return is_capturing_; }
 
-bool MipiCamIml::getImage(builtin_interfaces::msg::Time &stamp,
+bool MipiCamIml::getImage(mipi_cam::TimeStamp &stamp,
                           std::string &encoding,
                           uint32_t &height,
                           uint32_t &width,
@@ -394,7 +396,7 @@ bool MipiCamIml::getImage(builtin_interfaces::msg::Time &stamp,
 
 
 bool MipiCamIml::getImageMem(
-    builtin_interfaces::msg::Time &stamp,
+    mipi_cam::TimeStamp &stamp,
     std::array<uint8_t, 12> &encoding,
     uint32_t &height,
     uint32_t &width,
@@ -482,7 +484,16 @@ bool MipiCamIml::getImageMem(
 }
 
 
-bool MipiCamIml::getCamCalibration(sensor_msgs::msg::CameraInfo &cam_info,
+std::shared_ptr<VideoBuffer> MipiCamIml::getVideoBuffer(std::string channel) {
+  if (!is_capturing_) {
+    HB_LOG_ERROR("mipi_cam",
+                 "[%s][%s][%d] Camera isn't captureing", __FILE__, __func__, __LINE__);
+    return nullptr;
+  }
+  return mipiCap_ptr_->getFrame(channel);
+}
+
+bool MipiCamIml::getCamCalibration(mipi_cam::CameraInfo &cam_info,
                                    const std::string &file_path) {
   if (!mipiCap_ptr_) {
     return false;
@@ -490,7 +501,7 @@ bool MipiCamIml::getCamCalibration(sensor_msgs::msg::CameraInfo &cam_info,
   auto cal_v_ptr = mipiCap_ptr_->getCalCamInfo();
   if (cal_v_ptr != nullptr && (cal_v_ptr->size() > 0)){
     HB_LOG_INFO("mipi_cap", "get calibration camera info");
-    const sensor_msgs::msg::CameraInfo& cameraInfo = cal_v_ptr->at(0);
+    const mipi_cam::CameraInfo& cameraInfo = cal_v_ptr->at(0);
     cam_info = cameraInfo;
     scaleSubStreamCamInfo(cam_info, cap_info_.width, cap_info_.height);
     return true;
@@ -500,7 +511,7 @@ bool MipiCamIml::getCamCalibration(sensor_msgs::msg::CameraInfo &cam_info,
 }
 
 
-bool MipiCamIml::getDualCamCalibration(sensor_msgs::msg::CameraInfo &cam_info_l,sensor_msgs::msg::CameraInfo &cam_info_r,
+bool MipiCamIml::getDualCamCalibration(mipi_cam::CameraInfo &cam_info_l,mipi_cam::CameraInfo &cam_info_r,
                                        const std::string &file_path) {
   if (!mipiCap_ptr_) {
     return false;
@@ -508,9 +519,9 @@ bool MipiCamIml::getDualCamCalibration(sensor_msgs::msg::CameraInfo &cam_info_l,
   auto cal_v_ptr = mipiCap_ptr_->getCalCamInfo();
   if (cal_v_ptr != nullptr && (cal_v_ptr->size() == 2)){
     HB_LOG_INFO("mipi_cap", "get calibration camera info");
-    const sensor_msgs::msg::CameraInfo& cal_l = cal_v_ptr->at(0);
+    const mipi_cam::CameraInfo& cal_l = cal_v_ptr->at(0);
     cam_info_l = cal_l;
-    const sensor_msgs::msg::CameraInfo& cal_r = cal_v_ptr->at(1);
+    const mipi_cam::CameraInfo& cal_r = cal_v_ptr->at(1);
     cam_info_r = cal_r;
     scaleSubStreamCamInfo(cam_info_l, cap_info_.width, cap_info_.height);
     scaleSubStreamCamInfo(cam_info_r, cap_info_.width, cap_info_.height);
@@ -525,7 +536,7 @@ bool MipiCamIml::getDualCamCalibration(sensor_msgs::msg::CameraInfo &cam_info_l,
   }
 }
 
-bool MipiCamIml::getDualCamCalibrationSub(sensor_msgs::msg::CameraInfo &cam_info_l, sensor_msgs::msg::CameraInfo &cam_info_r,
+bool MipiCamIml::getDualCamCalibrationSub(mipi_cam::CameraInfo &cam_info_l, mipi_cam::CameraInfo &cam_info_r,
                                           const std::string &file_path)
 {
   if (!mipiCap_ptr_)
@@ -536,9 +547,9 @@ bool MipiCamIml::getDualCamCalibrationSub(sensor_msgs::msg::CameraInfo &cam_info
   if (cal_v_ptr != nullptr && (cal_v_ptr->size() == 2))
   {
     HB_LOG_INFO("mipi_cap", "get calibration camera info");
-    const sensor_msgs::msg::CameraInfo &cal_l = cal_v_ptr->at(0);
+    const mipi_cam::CameraInfo &cal_l = cal_v_ptr->at(0);
     cam_info_l = cal_l;
-    const sensor_msgs::msg::CameraInfo &cal_r = cal_v_ptr->at(1);
+    const mipi_cam::CameraInfo &cal_r = cal_v_ptr->at(1);
     cam_info_r = cal_r;
     scaleSubStreamCamInfo(cam_info_l, cap_info_.sub_width, cap_info_.sub_height);
     scaleSubStreamCamInfo(cam_info_r, cap_info_.sub_width, cap_info_.sub_height);
@@ -557,7 +568,7 @@ bool MipiCamIml::getDualCamCalibrationSub(sensor_msgs::msg::CameraInfo &cam_info
 
 
 void MipiCamIml::scaleSubStreamCamInfo(
-    sensor_msgs::msg::CameraInfo &cam_info,
+    mipi_cam::CameraInfo &cam_info,
     int target_w, int target_h)
 {
   if (cam_info.width == 0 || cam_info.height == 0)

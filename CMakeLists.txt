@@ -16,6 +16,17 @@ cmake_minimum_required(VERSION 3.5)
 cmake_policy(SET CMP0077 NEW)
 project(mipi_cam)
 
+# The ROS-free core library of this package (spec B1). With this on, only that
+# library is built, with plain CMake, and nothing below that needs ROS is
+# reached. See cmake/pure_build.cmake.
+option(HOBOT_MIPI_CAM_PURE_BUILD
+  "Build only the ROS-free core library (mipi_cam_core); no ROS package is looked for"
+  OFF)
+if(HOBOT_MIPI_CAM_PURE_BUILD)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/pure_build.cmake)
+  return()
+endif()
+
 # Default to C++14
 if(NOT CMAKE_CXX_STANDARD)
   set(CMAKE_CXX_STANDARD 14)

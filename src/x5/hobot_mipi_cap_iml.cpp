@@ -14,13 +14,14 @@
 
 #include "hobot_mipi_comm.hpp"
 #include "hobot_mipi_cap_iml.hpp"
-#include "sensor_msgs/msg/camera_info.hpp"
-#include "sensor_msgs/distortion_models.hpp"
+#include "hobot_mipi_types.h"
 #include "opencv2/opencv.hpp"
 
 #include "hobot_mipi_calibration.hpp"
 
 #include <string>
+#include <numeric>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <unistd.h>
@@ -42,7 +43,6 @@
 #include "hb_media_error.h"
 #include "hbn_isp_api.h"
 
-#include <rclcpp/rclcpp.hpp>
 #include <json/json.h>
 #include "hobot/core/log.h"
 
@@ -250,8 +250,8 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
 	}
 	if ((eeprom_name_ == "yuguang") && (strcasecmp(pipe_contex[1].sensor_config.sensor_name, "sc132gs-1280p") == 0)) {
 		std::string sensor_tuning = "/usr/hobot/bin/sc132gs_tuning_yg.json";
-		rcpputils::fs::path file_path = sensor_tuning;
-		if (rcpputils::fs::exists(file_path)) {
+		std::filesystem::path file_path = sensor_tuning;
+		if (std::filesystem::exists(file_path)) {
 			std::strcpy(pipe_contex[1].sensor_config.camera_config->calib_lname ,"sc132gs_tuning_yg.json");
 		}	
 	}
@@ -268,8 +268,8 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
 	ERR_CON_EQ(ret, 0);
 	if ((eeprom_name_ == "yuguang") && (strcasecmp(pipe_contex[0].sensor_config.sensor_name, "sc132gs-1280p") == 0)) {
 		std::string sensor_tuning = "/usr/hobot/bin/sc132gs_tuning_yg.json";
-		rcpputils::fs::path file_path = sensor_tuning;
-		if (rcpputils::fs::exists(file_path)) {
+		std::filesystem::path file_path = sensor_tuning;
+		if (std::filesystem::exists(file_path)) {
 			std::strcpy(pipe_contex[0].sensor_config.camera_config->calib_lname ,"sc132gs_tuning_yg.json");
 		}
 	}
@@ -354,7 +354,7 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
 			pipe_contex[0].gdc_bin = gdb_bin_fig;
 		}
 		else if (cam_info_.size() > 0) {
-			sensor_msgs::msg::CameraInfo cal_cam_info;
+			mipi_cam::CameraInfo cal_cam_info;
 			std::shared_ptr<GdcBinBuf_ST> gdc_bin = nullptr;
 			if (cap_info_.stream_mode_ == 1) {
 				gdc_bin = gen_gdc_bin(cap_info_.width, cap_info_.height, cap_info_.width, cap_info_.height,
@@ -393,8 +393,8 @@ int HobotMipiCapIml::init(MIPI_CAP_INFO_ST &info) {
 	}
 	if ((strcasecmp(pipe_contex[0].sensor_config.sensor_name, "sc132gs-1280p") == 0)) {
 		std::string sensor_tuning = "/usr/hobot/bin/sc132gs_tuning_yg.json";
-		rcpputils::fs::path file_path = sensor_tuning;
-		if (rcpputils::fs::exists(file_path)) {
+		std::filesystem::path file_path = sensor_tuning;
+		if (std::filesystem::exists(file_path)) {
 			std::strcpy(pipe_contex[0].sensor_config.camera_config->calib_lname ,"sc132gs_tuning_yg.json");
 		}	
 	}
@@ -442,6 +442,7 @@ int HobotMipiCapIml::start() {
 	}
   }
   started_ = true;
+  sync_stop_ = false;
   if (!pipe_contex.empty()) {
 	  for(auto contex : pipe_contex) {
 		auto que_manger = std::make_shared<BuffQueueManage>();
@@ -498,6 +499,7 @@ int HobotMipiCapIml::stop() {
   }
   // Safety cleanup: ensure threads are joined before destruction
   started_ = false;
+  sync_stop_ = true;
   if (multi_frame_task_ && multi_frame_task_->joinable()) {
     multi_frame_task_->join();
   }
@@ -533,7 +535,7 @@ std::shared_ptr<VideoBuffer> HobotMipiCapIml::getFrame(std::string channel) {
 		loop = (1000 / cap_info_.sub_fps + 100) / 10;
 	}
 	do {
-		if (!rclcpp::ok()) break;
+		if (!mipi_cam::HostIsRunning()) break;
 
 		if (channel == "single") {
 			buff_ptr = v_buff_que_manger_[0]->get_data_buff();
@@ -647,6 +649,9 @@ int HobotMipiCapIml::getVnodeFrame(hbn_vnode_handle_t handle, int channel, std::
 	buff_ptr->width = out_img.buffer.width;
 	buff_ptr->height = out_img.buffer.height;
 	buff_ptr->buff_size = out_img.buffer.size[0] + out_img.buffer.size[1];
+	buff_ptr->y_size = out_img.buffer.size[0];
+	buff_ptr->uv_size = out_img.buffer.size[1];
+	buff_ptr->vstride = out_img.buffer.vstride;
 	buff_ptr->buff.resize(buff_ptr->buff_size);
 	buff_ptr->encode = "nv12";
 
@@ -704,7 +709,7 @@ void HobotMipiCapIml::multiFrameTask() {
 		  continue;
 	  } else {
 		  for (int i = 0; i < ochn_fd.size(); i++) {
-			  //if (!rclcpp::ok()) break;
+			  //if (!mipi_cam::HostIsRunning()) break;
 			  if (FD_ISSET(ochn_fd[i], &readfds)) {
 				std::shared_ptr<VideoBuffer> buff_ptr = v_buff_que_manger_[i]->get_empty_buff();
 				if (buff_ptr) {
@@ -775,7 +780,7 @@ void HobotMipiCapIml::subMultiFrameTask() {
 		  continue;
 	  } else {
 		  for (int i = 0; i < ochn_fd.size(); i++) {
-			  //if (!rclcpp::ok()) break;
+			  //if (!mipi_cam::HostIsRunning()) break;
 			  if (FD_ISSET(ochn_fd[i], &readfds)) {
 				std::shared_ptr<VideoBuffer> buff_ptr = v_sub_buff_que_manger_[i]->get_empty_buff();
 				if (buff_ptr) {
@@ -1795,7 +1800,11 @@ void HobotMipiCapIml::sync_awb_ae_task() {
     select(vin_fd + 1, &read_fds, NULL, NULL, &timeout);
   }
 
-  while(rclcpp::ok()) {
+#ifdef HOBOT_MIPI_CAM_CORE_BUILD
+  while (started_) {  // the core library ends this with stop()
+#else
+  while(mipi_cam::HostIsRunning()) {
+#endif
     FD_ZERO(&read_fds);
     FD_SET(vin_fd, &read_fds);
     struct timeval timeout;

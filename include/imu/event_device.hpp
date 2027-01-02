@@ -16,7 +16,6 @@
 #define HOBOT_EVENT_DEVICE_HPP_
 
 #include "imu_base.hpp"
-#include <rclcpp/rclcpp.hpp>
 #include <unistd.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>

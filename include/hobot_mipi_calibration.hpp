@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "hobot_mipi_comm.hpp"
+#include "hobot_mipi_types.h"
 #include "hobot_mipi_cap.hpp"
 #include "hobot_mipi_cam.hpp"
 
@@ -381,7 +382,7 @@ class mipi_calibration {
     std::string eeprom_name_;
     int i2c_bus;
     double cal_rotation_;
-    std::vector<sensor_msgs::msg::CameraInfo> cam_info_;    
+    std::vector<mipi_cam::CameraInfo> cam_info_;    
     std::vector<Imu_params> imu_info_;
     std::vector<std::shared_ptr<Opt_Awb_Config>> awb_otp_data_;
   };
@@ -392,11 +393,11 @@ class mipi_calibration {
     return v_cal_params_;
   }
 
-  bool getDualCamCalibrationFromEeprom_230ai(std::vector<sensor_msgs::msg::CameraInfo> &cam_info);  
-  bool getDualCamCalibrationFromEeprom_baolong(std::vector<sensor_msgs::msg::CameraInfo> &cam_info);
+  bool getDualCamCalibrationFromEeprom_230ai(std::vector<mipi_cam::CameraInfo> &cam_info);  
+  bool getDualCamCalibrationFromEeprom_baolong(std::vector<mipi_cam::CameraInfo> &cam_info);
 
-  bool getCamCalibrationIml_single(sensor_msgs::msg::CameraInfo& cam_info, const std::string &file_path);
-  bool getDualCamCalibrationIml(sensor_msgs::msg::CameraInfo &cam_info_l, sensor_msgs::msg::CameraInfo &cam_info_r, const std::string &file_path);
+  bool getCamCalibrationIml_single(mipi_cam::CameraInfo& cam_info, const std::string &file_path);
+  bool getDualCamCalibrationIml(mipi_cam::CameraInfo &cam_info_l, mipi_cam::CameraInfo &cam_info_r, const std::string &file_path);
   
   // ===== 禁止拷贝/赋值（单例核心，单例唯一性）=====
   mipi_calibration(const mipi_calibration&) = delete;
